@@ -1,0 +1,59 @@
+import { basename, join, resolve } from 'node:path';
+import type { Project } from '@khalid-agent/shared';
+import { LocalSecretCodec, defaultDataDir, openStore, type SecretCodec, type Store } from '@khalid-agent/storage';
+import { Conversation, type StartOptions } from './conversation.js';
+import { ProviderService } from './provider-service.js';
+
+export interface KhalidAgentOptions {
+  /** Defaults to `KHALID_AGENT_HOME` or `~/.khalid_agent`. */
+  dataDir?: string;
+  /** Override the database location (':memory:' for tests). */
+  dbFile?: string;
+  secrets?: SecretCodec;
+  fetch?: typeof fetch;
+}
+
+/** The application root: one per process. Owns the database and every service built on it. */
+export class KhalidAgent {
+  readonly dataDir: string;
+  readonly dbFile: string;
+  readonly store: Store;
+  readonly secrets: SecretCodec;
+  readonly providers: ProviderService;
+
+  private constructor(options: KhalidAgentOptions) {
+    this.dataDir = options.dataDir ?? defaultDataDir();
+    this.dbFile = options.dbFile ?? join(this.dataDir, 'khalid_agent.db');
+    this.store = openStore(this.dbFile);
+    this.secrets = options.secrets ?? new LocalSecretCodec(join(this.dataDir, 'secret.key'));
+    this.providers = new ProviderService(this.store, this.secrets, options.fetch);
+  }
+
+  static open(options: KhalidAgentOptions = {}): KhalidAgent {
+    return new KhalidAgent(options);
+  }
+
+  /** The project for a folder, registered on first use. */
+  project(path: string): Project {
+    const normalized = normalizeProjectPath(path);
+    return this.store.projects.ensure(normalized, basename(normalized) || normalized);
+  }
+
+  startConversation(options: StartOptions): Conversation {
+    return Conversation.start(this, options);
+  }
+
+  resumeConversation(idOrPrefix: string): Conversation {
+    return Conversation.resume(this, idOrPrefix);
+  }
+
+  close(): void {
+    this.store.close();
+  }
+}
+
+/** Absolute path; on Windows the drive letter is upper-cased so `d:\x` and `D:\x` are one project. */
+export function normalizeProjectPath(path: string): string {
+  const abs = resolve(path);
+  return process.platform === 'win32' && /^[a-z]:/.test(abs) ? abs[0]!.toUpperCase() + abs.slice(1) : abs;
+}

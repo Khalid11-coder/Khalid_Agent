@@ -1,0 +1,8 @@
+packages:
+  - "packages/*"
+  - "apps/*"
+
+# Native/install scripts we trust (SQLite binding, vitest's bundler).
+allowBuilds:
+  better-sqlite3: true
+  esbuild: true

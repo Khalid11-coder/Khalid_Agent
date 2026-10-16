@@ -1,0 +1,26 @@
+{
+  "name": "khalid-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Khalid_Agent — a local, provider-agnostic AI coding agent platform (desktop + CLI).",
+  "type": "module",
+  "packageManager": "pnpm@11.24.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "dev": "tsc -b --watch",
+    "clean": "tsc -b --clean",
+    "typecheck": "tsc -b",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "ka": "node apps/cli/dist/index.js",
+    "mock": "node scripts/mock-openai.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
+  }
+}

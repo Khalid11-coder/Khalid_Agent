@@ -1,0 +1,48 @@
+#!/usr/bin/env node
+import { Command } from 'commander';
+import { APP_NAME, APP_VERSION } from '@khalid-agent/shared';
+import { SCHEMA_VERSION } from '@khalid-agent/storage';
+import { addChatOptions, registerChatCommand, runChat, type ChatFlags } from './commands/chat.js';
+import { registerModelCommands } from './commands/models.js';
+import { registerProviderCommands } from './commands/providers.js';
+import { registerSessionCommands } from './commands/sessions.js';
+import { closeAgent, getAgent } from './context.js';
+import { InputCancelled } from './input.js';
+import { fail, out } from './ui.js';
+
+const program = new Command()
+  .name('ka')
+  .description(`${APP_NAME} — a local AI agent that works with any OpenAI-compatible provider`)
+  .version(APP_VERSION, '-v, --version')
+  .enablePositionalOptions()
+  .showHelpAfterError('(run "ka --help" for usage)');
+
+addChatOptions(program).action((flags: ChatFlags) => runChat(flags));
+registerChatCommand(program);
+registerProviderCommands(program);
+registerModelCommands(program);
+registerSessionCommands(program);
+
+program
+  .command('info')
+  .description('where data is stored')
+  .action(() => {
+    const agent = getAgent();
+    out(`${APP_NAME} v${APP_VERSION}`);
+    out(`Data dir:  ${agent.dataDir}`);
+    out(`Database:  ${agent.dbFile} (schema v${SCHEMA_VERSION})`);
+    out(`Providers: ${agent.providers.list().length}`);
+    out(`Default:   ${agent.providers.defaultModelRef() ?? '–'}`);
+  });
+
+try {
+  await program.parseAsync();
+} catch (err) {
+  if (err instanceof InputCancelled) process.exitCode = 130;
+  else {
+    fail(err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
+  }
+} finally {
+  closeAgent();
+}
