@@ -24,8 +24,8 @@ To try it without an API key, use the built-in mock server:
 ```bash
 pnpm mock                                                  # terminal 1
 pnpm ka provider add --name mock --url http://localhost:4141/v1 --no-key
-pnpm ka models default mock/mock-chat
-pnpm ka
+pnpm ka models default mock/mock-tools
+pnpm ka            # then type:  @tool read_file {"path":"README.md"}
 ```
 
 To use `ka` from anywhere: `cd apps/cli && pnpm link --global`.
@@ -43,7 +43,28 @@ To use `ka` from anywhere: `cd apps/cli && pnpm link --global`.
 | `ka sessions` · `show` · `export` · `search` · `remove` · `stats` | browse saved sessions |
 | `ka info` | where data lives |
 
-Inside the chat: `/model`, `/models`, `/new`, `/sessions`, `/resume`, `/fork`, `/system`, `/cost`, `/history`, `/help`.
+Inside the chat: `/mode`, `/model`, `/models`, `/tools`, `/todos`, `/new`, `/sessions`, `/resume`, `/fork`, `/system`, `/cost`, `/history`, `/help`.
+
+## الوكيل والأدوات · Agent & tools
+
+The agent works in the current folder (the project) with these tools:
+
+| Tool | Risk | |
+|---|---|---|
+| `read_file`, `list_dir`, `glob`, `grep` | read | read and search; `.gitignore` is respected |
+| `edit_file`, `write_file` | write | exact-match edits with a diff; refused outside the project folder; a file must be read before it is changed |
+| `run_command` | execute | PowerShell on Windows, `$SHELL` elsewhere (override with `KA_SHELL`); timeout, Ctrl+C kills the process tree |
+| `todo_write` | read | the agent's visible task list (restored when a session is resumed) |
+
+**Modes** (`--mode`, or `/mode` inside the chat):
+
+- `ask` (default): reads run freely. Before an edit or a command you see the diff or the command and answer **y**es, **a**lways (for that tool this session), **n**o, or type feedback, which is sent to the model.
+- `auto`: everything runs without asking.
+- `plan`: only read-only tools are offered, and the model proposes a plan. This is the default for `ka -p`.
+
+`--no-tools` turns the agent into a plain chat.
+
+**Models without native tool calling** still work. If a model rejects the `tools` field, or is marked with `ka models add … --no-tools` or the provider option `toolMode: "xml"`, tools are described in the system prompt and the model answers with `<tool_call>{…}</tool_call>` blocks. History is always stored in the native form, so you can switch models mid-session.
 
 Model refs look like `<provider>/<model-id>`. Model ids can contain slashes themselves, e.g. `openrouter/deepseek/deepseek-chat`.
 
@@ -64,7 +85,8 @@ packages/
   shared/     types: OpenAI-compatible messages, stream events, providers, sessions
   providers/  OpenAI-compatible client: SSE streaming, retries, model discovery, vendor quirks
   storage/    SQLite (WAL + FTS5): providers, models, projects, sessions, messages, settings, secrets
-  core/       KhalidAgent: ProviderService, Conversation (persisted chat), system prompt
+  tools/      built-in tools: files, search, shell, todos (+ argument validation)
+  core/       KhalidAgent: ProviderService, Conversation (agent loop, approvals, XML tool fallback), system prompt
 apps/
   cli/        `ka` terminal app
   desktop/    (next) Electron + React
@@ -86,8 +108,8 @@ pnpm test         # vitest (uses the mock server; no network needed)
 
 - [x] **Phase 0** — monorepo, shared types, SQLite storage
 - [x] **Phase 1** — unlimited OpenAI-compatible providers, streaming, model discovery, persisted sessions, CLI
-- [ ] **Phase 2** — agent loop + tools (read/write/edit files, search, shell), XML tool-call fallback for models without native tools
-- [ ] **Phase 3** — permissions (plan / ask / auto), checkpoints & undo
+- [x] **Phase 2** — agent loop + tools (read/write/edit files, search, shell, todos), ask/auto/plan modes, XML tool-call fallback
+- [ ] **Phase 3** — permission rules (allow/deny patterns, per-command), checkpoints & undo
 - [ ] **Phase 4** — project memory, session fork/branch UI, LLM-generated titles
 - [ ] **Phase 5** — desktop app (Electron + React, Arabic RTL, diff viewer, terminal)
 - [ ] **Phase 6** — context compaction, MCP client, sub-agents, skills, hooks

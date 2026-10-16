@@ -39,5 +39,14 @@ export interface StoredMessage {
   completionTokens: number | null;
   cost: number | null;
   finishReason: string | null;
+  /** UI-only data (tool name, diff, exit code…). Never sent to the model. */
+  meta: Record<string, unknown> | null;
   createdAt: number;
+}
+
+export type TodoStatus = 'pending' | 'in_progress' | 'completed';
+
+export interface Todo {
+  content: string;
+  status: TodoStatus;
 }

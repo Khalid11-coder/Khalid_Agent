@@ -38,6 +38,7 @@ interface MessageRow {
   completion_tokens: number | null;
   cost: number | null;
   finish_reason: string | null;
+  meta_json: string | null;
   created_at: number;
 }
 
@@ -75,6 +76,7 @@ const toMessage = (r: MessageRow): StoredMessage => ({
   completionTokens: r.completion_tokens,
   cost: r.cost,
   finishReason: r.finish_reason,
+  meta: parseJson<Record<string, unknown> | null>(r.meta_json, null),
   createdAt: r.created_at,
 });
 
@@ -223,8 +225,8 @@ export class SessionsRepo {
         (this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS n FROM messages WHERE session_id = ?').get(id) as { n: number }).n;
       this.db
         .prepare(
-          `INSERT INTO messages (session_id, seq, role, content_json, text, model, prompt_tokens, completion_tokens, cost, finish_reason, created_at)
-           SELECT ?, seq, role, content_json, text, model, prompt_tokens, completion_tokens, cost, finish_reason, created_at
+          `INSERT INTO messages (session_id, seq, role, content_json, text, model, prompt_tokens, completion_tokens, cost, finish_reason, meta_json, created_at)
+           SELECT ?, seq, role, content_json, text, model, prompt_tokens, completion_tokens, cost, finish_reason, meta_json, created_at
            FROM messages WHERE session_id = ? AND seq <= ? ORDER BY seq`,
         )
         .run(child.id, id, lastSeq);
@@ -261,6 +263,7 @@ export interface MessageMeta {
   completionTokens?: number | null;
   cost?: number | null;
   finishReason?: string | null;
+  meta?: Record<string, unknown> | null;
 }
 
 export interface SearchHit {
@@ -281,8 +284,8 @@ export class MessagesRepo {
       const { n } = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS n FROM messages WHERE session_id = ?').get(sessionId) as { n: number };
       const info = this.db
         .prepare(
-          `INSERT INTO messages (session_id, seq, role, content_json, text, model, prompt_tokens, completion_tokens, cost, finish_reason, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO messages (session_id, seq, role, content_json, text, model, prompt_tokens, completion_tokens, cost, finish_reason, meta_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           sessionId,
@@ -295,6 +298,7 @@ export class MessagesRepo {
           meta.completionTokens ?? null,
           meta.cost ?? null,
           meta.finishReason ?? null,
+          meta.meta ? JSON.stringify(meta.meta) : null,
           Date.now(),
         );
       this.db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(Date.now(), sessionId);

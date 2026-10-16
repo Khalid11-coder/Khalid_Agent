@@ -1,10 +1,23 @@
 {
   "files": [],
   "references": [
-    { "path": "packages/shared" },
-    { "path": "packages/providers" },
-    { "path": "packages/storage" },
-    { "path": "packages/core" },
-    { "path": "apps/cli" }
+    {
+      "path": "packages/shared"
+    },
+    {
+      "path": "packages/providers"
+    },
+    {
+      "path": "packages/storage"
+    },
+    {
+      "path": "packages/tools"
+    },
+    {
+      "path": "packages/core"
+    },
+    {
+      "path": "apps/cli"
+    }
   ]
 }

@@ -11,10 +11,13 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "dependencies": {
     "@khalid-agent/providers": "workspace:*",
     "@khalid-agent/shared": "workspace:*",
-    "@khalid-agent/storage": "workspace:*"
+    "@khalid-agent/storage": "workspace:*",
+    "@khalid-agent/tools": "workspace:*"
   }
 }

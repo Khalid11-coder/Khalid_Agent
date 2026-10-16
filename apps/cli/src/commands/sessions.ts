@@ -51,9 +51,13 @@ export function sessionToMarkdown(session: Session, messages: StoredMessage[]): 
 export function printTranscript(messages: StoredMessage[], max = Infinity): void {
   const shown = messages.slice(-max);
   if (shown.length < messages.length) out(c.dim(`… ${messages.length - shown.length} earlier messages`));
-  for (const { message } of shown) {
+  for (const { message, meta } of shown) {
     if (message.role === 'user') out(`${c.cyan('›')} ${messageText(message)}`);
-    else if (message.role === 'assistant') out(`${messageText(message)}\n`);
+    else if (message.role === 'assistant' && messageText(message)) out(`${messageText(message)}\n`);
+    else if (message.role === 'tool') {
+      const mark = meta?.isError ? c.red('✗') : c.magenta('⚙');
+      out(`${mark} ${c.bold(String(meta?.tool ?? 'tool'))} ${c.dim(truncate(String(meta?.summary ?? ''), 120))}`);
+    }
   }
 }
 

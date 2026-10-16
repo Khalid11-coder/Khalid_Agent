@@ -94,6 +94,10 @@ const MIGRATIONS: readonly string[] = [
     value_json TEXT NOT NULL
   );
   `,
+  // v2 — UI metadata on messages (tool name, diffs, exit codes)
+  `
+  ALTER TABLE messages ADD COLUMN meta_json TEXT;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

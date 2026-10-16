@@ -4,7 +4,14 @@ export interface ProviderOptions {
   /** Time allowed for the server to start responding, in ms. */
   timeoutMs?: number;
   maxRetries?: number;
+  /**
+   * How tools are offered to models: `native` (OpenAI `tools` field), `xml` (described in the prompt, for models
+   * without function calling), or `auto` (native unless the model is known not to support it). Default: auto.
+   */
+  toolMode?: ToolMode;
 }
+
+export type ToolMode = 'auto' | 'native' | 'xml';
 
 export interface ProviderConfig {
   id: string;

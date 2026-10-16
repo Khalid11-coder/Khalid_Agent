@@ -1,10 +1,20 @@
 import { createInterface, type Interface } from 'node:readline';
 import type { Command } from 'commander';
-import { Conversation, type KhalidAgent, type TurnResult } from '@khalid-agent/core';
-import { APP_NAME, APP_VERSION, type StreamEvent } from '@khalid-agent/shared';
+import {
+  Conversation,
+  type ApprovalDecision,
+  type ApprovalRequest,
+  type KhalidAgent,
+  type PermissionMode,
+  type SendOptions,
+  type TurnResult,
+} from '@khalid-agent/core';
+import { APP_NAME, APP_VERSION } from '@khalid-agent/shared';
+import { builtinTools, detectShell, type Tool } from '@khalid-agent/tools';
 import { getAgent } from '../context.js';
 import { isInteractive, pickModel } from '../input.js';
-import { c, fail, formatCost, formatDuration, formatTokens, info, out, shortId, success, warn, write } from '../ui.js';
+import { TurnRenderer, colorDiff, formatTodos } from '../render.js';
+import { c, fail, formatCost, formatDuration, formatTokens, info, out, shortId, success, truncate, warn, write } from '../ui.js';
 import { printSessionList, printTranscript } from './sessions.js';
 
 export interface ChatFlags {
@@ -13,6 +23,23 @@ export interface ChatFlags {
   continue?: boolean;
   print?: string;
   system?: string;
+  mode?: string;
+  /** false with --no-tools */
+  tools: boolean;
+}
+
+const MODES: PermissionMode[] = ['ask', 'auto', 'plan'];
+const MODE_HELP: Record<PermissionMode, string> = {
+  ask: 'asks before changing files or running commands',
+  auto: 'runs everything without asking',
+  plan: 'read-only: investigates and proposes a plan',
+};
+
+function parseMode(value: string | undefined, fallback: PermissionMode): PermissionMode {
+  if (value === undefined) return fallback;
+  const mode = value.toLowerCase() as PermissionMode;
+  if (!MODES.includes(mode)) throw new Error(`Unknown mode "${value}". Use one of: ${MODES.join(', ')}`);
+  return mode;
 }
 
 export function addChatOptions(cmd: Command): Command {
@@ -21,6 +48,8 @@ export function addChatOptions(cmd: Command): Command {
     .option('-r, --resume <id>', 'resume a saved session (id or prefix)')
     .option('-c, --continue', 'continue the most recent session in this folder')
     .option('-p, --print <prompt>', 'answer one prompt and exit (use "-" to read it from stdin)')
+    .option('--mode <mode>', 'ask (default) | auto | plan — in --print mode the default is plan')
+    .option('--no-tools', 'plain chat: no file or shell access')
     .option('--system <text>', 'extra instructions for this session');
 }
 
@@ -53,113 +82,116 @@ async function ensureModel(agent: KhalidAgent, convo: Conversation): Promise<boo
 
 function footer(turn: TurnResult): string {
   const parts = [turn.model.ref];
+  if (turn.toolCalls) parts.push(`${turn.toolCalls} tool call${turn.toolCalls === 1 ? '' : 's'}`);
   if (turn.usage) parts.push(`${formatTokens(turn.usage.promptTokens)} in`, `${formatTokens(turn.usage.completionTokens)} out`);
   if (turn.cost !== null) parts.push(formatCost(turn.cost));
   parts.push(formatDuration(turn.durationMs));
   let text = c.dim(parts.join(' · '));
   if (turn.finishReason === 'aborted') text += c.yellow('  (stopped)');
   if (turn.finishReason === 'length') text += c.yellow('  (cut off: max tokens reached)');
+  if (turn.finishReason === 'max_steps') text += c.yellow('  (stopped: step limit reached — say "continue" to go on)');
   return text;
 }
 
-/** Writes streamed events to the terminal: reasoning dimmed, text as-is, a spinner until the first token. */
-class StreamRenderer {
-  private phase: 'waiting' | 'reasoning' | 'text' = 'waiting';
-  private spinner: NodeJS.Timeout | undefined;
-  private toolCalls = new Set<number>();
+/**
+ * Line input that never loses lines: lines typed or pasted while a reply is streaming are queued,
+ * and a pending read can be cancelled (e.g. when the user stops an approval prompt).
+ */
+class LineReader {
+  private readonly queue: string[] = [];
+  private waiter: ((line: string | null) => void) | null = null;
+  private ended = false;
 
-  start(): void {
-    if (!process.stdout.isTTY) return;
-    const frames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-    let i = 0;
-    this.spinner = setInterval(() => write(`\r${c.cyan(frames[i++ % frames.length]!)} ${c.dim('thinking…')}`), 80);
+  constructor(private readonly rl: Interface) {
+    rl.on('line', (line) => {
+      const waiter = this.waiter;
+      this.waiter = null;
+      if (waiter) waiter(line);
+      else this.queue.push(line);
+    });
+    rl.on('close', () => {
+      this.ended = true;
+      const waiter = this.waiter;
+      this.waiter = null;
+      waiter?.(null);
+    });
   }
 
-  stopSpinner(): void {
-    if (!this.spinner) return;
-    clearInterval(this.spinner);
-    this.spinner = undefined;
-    write('\r\x1b[K');
-  }
-
-  onEvent = (event: StreamEvent): void => {
-    if (event.type === 'reasoning') {
-      this.stopSpinner();
-      if (this.phase !== 'reasoning') write(c.dim(c.italic('thinking: ')));
-      this.phase = 'reasoning';
-      write(c.dim(event.delta));
-    } else if (event.type === 'text') {
-      this.stopSpinner();
-      if (this.phase === 'reasoning') write('\n\n');
-      this.phase = 'text';
-      write(event.delta);
-    } else if (event.type === 'tool_call_delta' && event.name && !this.toolCalls.has(event.index)) {
-      this.stopSpinner();
-      this.toolCalls.add(event.index);
-      write(`\n${c.magenta('⚙')} ${c.dim(`tool call: ${event.name}`)}`);
-    }
-  };
-
-  finish(): void {
-    this.stopSpinner();
-    if (this.phase !== 'waiting' || this.toolCalls.size) write('\n');
+  /**
+   * `fresh`: in a terminal, ignore lines typed before the prompt appeared, so typed-ahead text can never
+   * answer an approval. (Piped input is scripted on purpose, so it is kept.)
+   */
+  read(prompt: string, signal?: AbortSignal, fresh = false): Promise<string | null> {
+    if (fresh && process.stdin.isTTY) this.queue.length = 0;
+    if (this.queue.length) return Promise.resolve(this.queue.shift()!);
+    if (this.ended || signal?.aborted) return Promise.resolve(null);
+    this.rl.setPrompt(prompt);
+    this.rl.prompt();
+    return new Promise((resolve) => {
+      this.waiter = resolve;
+      signal?.addEventListener(
+        'abort',
+        () => {
+          if (this.waiter !== resolve) return;
+          this.waiter = null;
+          write('\n');
+          resolve(null);
+        },
+        { once: true },
+      );
+    });
   }
 }
 
 const HELP = `
 ${c.bold('Commands')}
-  /model [ref]       show or switch this session's model
-  /models [filter]   list available models
-  /default [ref]     show or set the default model for new sessions
-  /new               start a new session
-  /sessions          recent sessions in this project
-  /resume <id>       switch to a saved session
-  /fork              branch this session into a new one
-  /system [text]     show or set session instructions ("/system clear" removes them)
-  /history           reprint this session
-  /cost              tokens and cost so far
-  /clear             clear the screen
-  /exit              quit (or Ctrl+C on an empty line)
+  /mode [ask|auto|plan]  show or switch the permission mode
+  /model [ref]           show or switch this session's model
+  /models [filter]       list available models
+  /default [ref]         show or set the default model for new sessions
+  /tools                 list the tools the agent can use
+  /todos                 show the agent's task list
+  /new                   start a new session
+  /sessions              recent sessions in this project
+  /resume <id>           switch to a saved session
+  /fork                  branch this session into a new one
+  /system [text]         show or set session instructions ("/system clear" removes them)
+  /history               reprint this session
+  /cost                  tokens and cost so far
+  /clear                 clear the screen
+  /exit                  quit (or Ctrl+C on an empty line)
 
-End a line with \\ to continue on the next line. Ctrl+C stops a reply in progress.
+End a line with \\ to continue on the next line. Ctrl+C stops a reply or a running command.
 `;
 
 class ChatRepl {
   private readonly rl: Interface;
-  /** Buffers lines typed or pasted while a reply is still streaming, so none are lost. */
-  private readonly lines: AsyncIterator<string>;
+  private readonly reader: LineReader;
   private streaming: AbortController | null = null;
-  private closed = false;
+  private renderer: TurnRenderer | null = null;
+  /** Tools the user chose to always allow for the rest of this run. */
+  private readonly alwaysAllow = new Set<string>();
 
   constructor(
     private readonly agent: KhalidAgent,
     private convo: Conversation,
+    private mode: PermissionMode,
+    private readonly tools: Tool[],
   ) {
     this.rl = createInterface({ input: process.stdin, output: process.stdout, terminal: Boolean(process.stdin.isTTY), historySize: 500 });
-    this.lines = this.rl[Symbol.asyncIterator]();
+    this.reader = new LineReader(this.rl);
     this.rl.on('SIGINT', () => {
       if (this.streaming) return this.streaming.abort();
       if (this.rl.line) return this.rl.write(null, { ctrl: true, name: 'u' });
       this.rl.close();
     });
-    this.rl.on('close', () => (this.closed = true));
-  }
-
-  private async question(prompt: string): Promise<string | null> {
-    // Once input has ended, keep draining lines that were already buffered — just without a prompt.
-    if (!this.closed) {
-      this.rl.setPrompt(prompt);
-      this.rl.prompt();
-    }
-    const next = await this.lines.next();
-    return next.done ? null : next.value;
   }
 
   /** Reads one message; lines ending in "\" continue onto the next line. */
   private async readMessage(): Promise<string | null> {
     const lines: string[] = [];
     for (;;) {
-      const line = await this.question(lines.length ? c.dim('… ') : c.cyan('› '));
+      const line = await this.reader.read(lines.length ? c.dim('… ') : this.promptLabel());
       if (line === null) return lines.length ? lines.join('\n') : null;
       if (line.endsWith('\\')) {
         lines.push(line.slice(0, -1));
@@ -170,6 +202,11 @@ class ChatRepl {
     }
   }
 
+  private promptLabel(): string {
+    const tag = this.tools.length === 0 ? '' : this.mode === 'auto' ? c.yellow('auto ') : this.mode === 'plan' ? c.blue('plan ') : '';
+    return `${tag}${c.cyan('› ')}`;
+  }
+
   printHeader(resumed: boolean): void {
     let model: string;
     try {
@@ -177,7 +214,8 @@ class ChatRepl {
     } catch {
       model = c.yellow('no model');
     }
-    out(`${c.bold(c.cyan(APP_NAME))} ${c.dim(`v${APP_VERSION}`)}  ${c.dim('·')}  ${model}`);
+    const tools = this.tools.length ? `mode ${c.bold(this.mode)} ${c.dim(`(${MODE_HELP[this.mode]})`)}` : c.dim('tools off');
+    out(`${c.bold(c.cyan(APP_NAME))} ${c.dim(`v${APP_VERSION}`)}  ${c.dim('·')}  ${model}  ${c.dim('·')}  ${tools}`);
     out(c.dim(`${this.convo.cwd}  ·  session ${shortId(this.convo.id)}${resumed ? ' (resumed)' : ''}`));
     out(c.dim('/help for commands · Ctrl+C stops a reply · Ctrl+C on an empty line exits'));
     out();
@@ -200,12 +238,42 @@ class ChatRepl {
     this.rl.close();
   }
 
+  private approve = async (req: ApprovalRequest): Promise<ApprovalDecision> => {
+    if (this.alwaysAllow.has(req.toolName)) return { allow: true };
+    if (req.diff) {
+      out(colorDiff(req.diff));
+      this.renderer?.diffShown.add(req.call.id);
+    }
+    const what = req.risk === 'execute' ? `run ${c.bold(req.summary)}` : `${req.toolName === 'write_file' ? 'write' : 'edit'} ${c.bold(req.summary)}`;
+    const choices = c.dim(`[y]es · [a]lways allow ${req.toolName} · [n]o · or type feedback`);
+    for (;;) {
+      const answer = await this.reader.read(`${c.yellow('?')} Allow ${what}? ${choices}\n  ${c.yellow('›')} `, req.signal, true);
+      if (answer === null) return { allow: false };
+      const a = answer.trim();
+      const lower = a.toLowerCase();
+      if (lower === 'y' || lower === 'yes') return { allow: true };
+      if (lower === 'a' || lower === 'always') {
+        this.alwaysAllow.add(req.toolName);
+        return { allow: true };
+      }
+      if (lower === 'n' || lower === 'no') return { allow: false };
+      if (a) return { allow: false, feedback: a };
+    }
+  };
+
   async turn(text: string): Promise<void> {
-    const renderer = new StreamRenderer();
+    const renderer = new TurnRenderer();
+    this.renderer = renderer;
     this.streaming = new AbortController();
-    renderer.start();
+    const options: SendOptions = {
+      signal: this.streaming.signal,
+      onEvent: renderer.onEvent,
+      tools: this.tools,
+      mode: this.mode,
+      approve: this.approve,
+    };
     try {
-      const result = await this.convo.send(text, { signal: this.streaming.signal, onEvent: renderer.onEvent });
+      const result = await this.convo.send(text, options);
       renderer.finish();
       out(footer(result));
     } catch (err) {
@@ -213,6 +281,7 @@ class ChatRepl {
       fail((err as Error).message);
     } finally {
       this.streaming = null;
+      this.renderer = null;
       out();
     }
   }
@@ -234,6 +303,19 @@ class ChatRepl {
         case 'help':
         case '?':
           out(HELP);
+          break;
+        case 'mode':
+          if (arg) this.mode = parseMode(arg, this.mode);
+          if (this.tools.length === 0) warn('Tools are off for this run (--no-tools), so the mode has no effect.');
+          out(`Mode: ${c.bold(this.mode)} ${c.dim(`— ${MODE_HELP[this.mode]}`)}`);
+          break;
+        case 'tools':
+          if (this.tools.length === 0) out('Tools are off (started with --no-tools).');
+          for (const t of this.tools) out(`  ${c.bold(t.name.padEnd(12))} ${c.dim(t.risk.padEnd(8))} ${truncate(t.description, 90)}`);
+          if (this.tools.length) info(`\n  Shell: ${detectShell().label} · tool calling: ${this.convo.toolMode()}`);
+          break;
+        case 'todos':
+          out(formatTodos(this.convo.todos));
           break;
         case 'model':
           if (arg) success(`Model: ${c.bold(this.convo.setModel(arg).ref)}`);
@@ -309,18 +391,31 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function printOnce(convo: Conversation, prompt: string): Promise<void> {
+/** Non-interactive: answer on stdout, tool activity on stderr. */
+async function printOnce(convo: Conversation, prompt: string, mode: PermissionMode, tools: Tool[]): Promise<void> {
   const text = prompt === '-' ? await readStdin() : prompt;
   if (!text.trim()) throw new Error('Empty prompt');
   const controller = new AbortController();
   const onSigint = () => controller.abort();
   process.on('SIGINT', onSigint);
+  let lineOpen = false;
   try {
     const result = await convo.send(text, {
       signal: controller.signal,
-      onEvent: (e) => e.type === 'text' && write(e.delta),
+      tools,
+      mode,
+      onEvent: (e) => {
+        if (e.type === 'text') {
+          write(e.delta);
+          lineOpen = !e.delta.endsWith('\n');
+        } else if (e.type === 'tool_start') {
+          if (lineOpen) write('\n');
+          lineOpen = false;
+          process.stderr.write(c.dim(`⚙ ${e.toolName} ${e.summary}\n`));
+        }
+      },
     });
-    write('\n');
+    if (lineOpen || !result.message.content) write('\n');
     if (result.finishReason === 'aborted') process.exitCode = 130;
   } finally {
     process.off('SIGINT', onSigint);
@@ -337,15 +432,20 @@ export async function runChat(flags: ChatFlags, initialPrompt?: string): Promise
     return;
   }
 
+  const printMode = flags.print !== undefined;
+  const mode = parseMode(flags.mode, printMode ? 'plan' : 'ask');
+  if (printMode && mode === 'ask') throw new Error('--mode ask needs an interactive terminal. Use --mode plan or --mode auto with --print.');
+  const tools = flags.tools ? builtinTools() : [];
+
   const { convo, resumed } = openConversation(agent, flags);
   if (!(await ensureModel(agent, convo))) {
     convo.close();
     throw new Error('No model available. Set one with --model or: ka models default <provider/model>');
   }
 
-  if (flags.print !== undefined) return printOnce(convo, flags.print);
+  if (printMode) return printOnce(convo, flags.print!, mode, tools);
 
-  const repl = new ChatRepl(agent, convo);
+  const repl = new ChatRepl(agent, convo, mode, tools);
   repl.printHeader(resumed);
   if (initialPrompt?.trim()) {
     out(`${c.cyan('›')} ${initialPrompt}`);

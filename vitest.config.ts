@@ -9,6 +9,7 @@ export default defineConfig({
       '@khalid-agent/shared': pkg('shared'),
       '@khalid-agent/providers': pkg('providers'),
       '@khalid-agent/storage': pkg('storage'),
+      '@khalid-agent/tools': pkg('tools'),
       '@khalid-agent/core': pkg('core'),
     },
   },

@@ -5,6 +5,21 @@
     "outDir": "dist",
     "tsBuildInfoFile": "dist/.tsbuildinfo"
   },
-  "include": ["src"],
-  "references": [{ "path": "../shared" }, { "path": "../providers" }, { "path": "../storage" }]
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../shared"
+    },
+    {
+      "path": "../providers"
+    },
+    {
+      "path": "../storage"
+    },
+    {
+      "path": "../tools"
+    }
+  ]
 }

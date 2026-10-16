@@ -74,7 +74,7 @@ describe('OpenAICompatibleClient', () => {
     mock = await startMockServer();
     const client = new OpenAICompatibleClient({ baseUrl: mock!.url });
     const models = await client.listModels();
-    expect(models.map((m) => m.id)).toEqual(['mock-chat', 'mock-reasoner', 'mock-tools']);
+    expect(models.map((m) => m.id)).toEqual(['mock-chat', 'mock-reasoner', 'mock-tools', 'mock-xml']);
     expect(models[0]).toMatchObject({ contextWindow: 32768, priceInput: 1, priceOutput: 2 });
     expect(models[1]).toMatchObject({ supportsTools: true, supportsReasoning: true });
   });

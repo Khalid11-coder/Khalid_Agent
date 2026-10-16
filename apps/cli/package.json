@@ -15,6 +15,7 @@
     "@khalid-agent/providers": "workspace:*",
     "@khalid-agent/shared": "workspace:*",
     "@khalid-agent/storage": "workspace:*",
+    "@khalid-agent/tools": "workspace:*",
     "commander": "^14.0.0",
     "picocolors": "^1.1.1"
   }

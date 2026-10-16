@@ -26,7 +26,30 @@ export interface SystemPromptInput {
   /** Session-specific instructions set by the user. */
   custom?: string | null;
   now?: Date;
+  /** Tools are available this turn. */
+  agentic?: boolean;
+  /** Read-only mode: the model may investigate but not change anything. */
+  planMode?: boolean;
+  /** Shell commands run in, e.g. "Windows PowerShell 5.1". */
+  shell?: string;
 }
+
+const AGENT_GUIDELINES = [
+  '# Working with tools',
+  '- You can read and search the project, edit files and run shell commands. Use the tools to check facts instead of guessing.',
+  '- Read a file before changing it. Prefer edit_file for changes to existing files; use write_file for new files or full rewrites.',
+  '- Keep changes minimal and consistent with the surrounding code. Do not reformat unrelated code.',
+  '- For tasks with several steps, keep a todo list with todo_write and update it as you go.',
+  '- After changing code, verify it (build, tests or a quick run) when you can.',
+  '- If a tool call is denied, do not retry it unchanged: ask the user or take another approach.',
+  '- Finish with a short summary of what you did and anything left to do.',
+].join('\n');
+
+const PLAN_MODE = [
+  '# Plan mode',
+  'You are in plan mode: you can only read and search. Do not try to change files or run commands.',
+  'Investigate the code, then present a concrete step-by-step plan (files, changes, how to verify) for the user to approve.',
+].join('\n');
 
 export function buildSystemPrompt(input: SystemPromptInput): string {
   const now = input.now ?? new Date();
@@ -43,10 +66,13 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
       `- OS: ${process.platform}`,
       `- Working directory: ${input.cwd}`,
       input.projectName ? `- Project: ${input.projectName}` : '',
+      input.shell ? `- Shell: ${input.shell}` : '',
     ]
       .filter(Boolean)
       .join('\n'),
   ];
+  if (input.agentic) sections.push(AGENT_GUIDELINES);
+  if (input.planMode) sections.push(PLAN_MODE);
 
   const instructions = readProjectInstructions(input.cwd);
   if (instructions) sections.push(`# Project instructions (from ${instructions.file})\n${instructions.content}`);

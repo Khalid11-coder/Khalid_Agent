@@ -4,7 +4,12 @@
 //   pnpm mock            → http://localhost:4141/v1  (no API key required)
 //   MOCK_API_KEY=x pnpm mock  → requires "Authorization: Bearer x"
 //
-// Models: mock-chat (echoes), mock-reasoner (streams reasoning first), mock-tools (calls a tool when tools are sent).
+// Models:
+//   mock-chat      echoes the last user message
+//   mock-reasoner  streams reasoning first, then echoes
+//   mock-tools     native tool calls: each "@tool <name> <json-args>" line in the user message becomes a call;
+//                  after tool results arrive it answers "Done: <result>"
+//   mock-xml       rejects native tools (HTTP 400); emits <tool_call> blocks in text instead
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 
@@ -12,13 +17,22 @@ const MODELS = [
   { id: 'mock-chat', object: 'model', owned_by: 'khalid-agent', context_length: 32768, pricing: { prompt: '0.000001', completion: '0.000002' } },
   { id: 'mock-reasoner', object: 'model', owned_by: 'khalid-agent', context_length: 65536, supported_parameters: ['reasoning', 'tools'] },
   { id: 'mock-tools', object: 'model', owned_by: 'khalid-agent', supported_parameters: ['tools'] },
+  { id: 'mock-xml', object: 'model', owned_by: 'khalid-agent' },
 ];
 
-const lastUserText = (messages = []) => {
-  const last = [...messages].reverse().find((m) => m.role === 'user');
-  if (!last) return '';
-  return typeof last.content === 'string' ? last.content : last.content.filter((p) => p.type === 'text').map((p) => p.text).join(' ');
-};
+const textOf = (m) =>
+  !m ? '' : typeof m.content === 'string' ? m.content : (m.content ?? []).filter((p) => p.type === 'text').map((p) => p.text).join(' ');
+const lastUserText = (messages = []) => textOf([...messages].reverse().find((m) => m.role === 'user'));
+
+/** "@tool <name> <json>" lines → [{ name, args }] */
+const directives = (text) =>
+  text
+    .split('\n')
+    .map((line) => /^@tool\s+(\S+)\s*(.*)$/.exec(line.trim()))
+    .filter(Boolean)
+    .map(([, name, args]) => ({ name, args: args || '{}' }));
+
+const short = (s) => s.replace(/\s+/g, ' ').trim().slice(0, 80);
 
 /**
  * @param {{ port?: number, apiKey?: string, failFirst?: number, delayMs?: number }} [options]
@@ -55,9 +69,33 @@ export function startMockServer(options = {}) {
     const model = body.model;
     if (!MODELS.some((m) => m.id === model)) return json(404, { error: { message: `Model ${model} not found` } });
 
-    const text = `Echo: ${lastUserText(body.messages)}`;
-    const wantsTool = model === 'mock-tools' && Array.isArray(body.tools) && body.tools.length > 0;
-    const toolName = wantsTool ? body.tools[0].function.name : undefined;
+    const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+    if (model === 'mock-xml' && hasTools) {
+      return json(400, { error: { message: 'This model does not support tools', type: 'invalid_request_error' } });
+    }
+
+    const messages = body.messages ?? [];
+    const last = messages.at(-1);
+    const userText = lastUserText(messages);
+    let text = `Echo: ${userText}`;
+    /** @type {{ name: string, args: string }[]} */
+    let calls = [];
+
+    if (model === 'mock-tools' && last?.role === 'tool') {
+      text = `Done: ${short(textOf(last))}`;
+    } else if (model === 'mock-tools' && hasTools) {
+      calls = directives(userText);
+      if (calls.length === 0) calls = [{ name: body.tools[0].function.name, args: '{"path":"README.md"}' }];
+    } else if (model === 'mock-xml' && last?.role === 'user' && userText.includes('<tool_result')) {
+      text = `Done: ${short(/<tool_result[^>]*>([\s\S]*?)<\/tool_result>/.exec(userText)?.[1] ?? '')}`;
+    } else if (model === 'mock-xml' && directives(userText).length) {
+      text =
+        'Let me check.\n' +
+        directives(userText)
+          .map((d) => `<tool_call>\n{"name": "${d.name}", "arguments": ${d.args}}\n</tool_call>`)
+          .join('\n');
+    }
+    const wantsTool = calls.length > 0;
     const promptTokens = JSON.stringify(body.messages).length >> 2;
     const completionTokens = text.split(' ').length;
     const usage = { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: promptTokens + completionTokens };
@@ -88,12 +126,17 @@ export function startMockServer(options = {}) {
       for (const part of ['Thinking ', 'it ', 'through.']) await send({ reasoning_content: part });
     }
     if (wantsTool) {
-      await send({ tool_calls: [{ index: 0, id: 'call_mock_1', type: 'function', function: { name: toolName, arguments: '{"path":' } }] });
-      await send({ tool_calls: [{ index: 0, function: { arguments: '"README.md"}' } }] });
+      // Arguments arrive split across chunks, like real providers send them.
+      for (const [index, call] of calls.entries()) {
+        const half = Math.ceil(call.args.length / 2);
+        await send({ tool_calls: [{ index, id: `call_mock_${index + 1}`, type: 'function', function: { name: call.name, arguments: call.args.slice(0, half) } }] });
+        await send({ tool_calls: [{ index, function: { arguments: call.args.slice(half) } }] });
+      }
       await send({}, 'tool_calls');
     } else {
-      const words = text.split(/(?<= )/);
-      for (const w of words) await send({ content: w });
+      // Small chunks so tags like <tool_call> get split across chunks too.
+      const parts = model === 'mock-xml' ? text.match(/[\s\S]{1,5}/g) ?? [] : text.split(/(?<= )/);
+      for (const p of parts) await send({ content: p });
       await send({}, 'stop');
     }
     if (body.stream_options?.include_usage && !closed) {
