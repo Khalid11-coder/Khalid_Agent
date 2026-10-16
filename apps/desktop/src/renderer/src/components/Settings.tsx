@@ -1,0 +1,600 @@
+import { Brain, Check, Cpu, KeyRound, Plug, RefreshCw, Shield, SlidersHorizontal, Star, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { Memory } from '@khalid-agent/shared';
+import type { PermissionMode, ProviderPresetView, RuleAction, RuleSets } from '../../../shared/api';
+import { useT, type MessageKey } from '../i18n';
+import { api, attempt, refreshDetail, refreshProviders, setUi, toast, useApp, type SettingsTab } from '../store';
+import { Badge, Button, Field, IconButton, Input, Segmented, Select, Spinner, cx, formatTokens, timeAgo } from './ui';
+
+// ---------------- General ----------------
+
+function General() {
+  const t = useT();
+  const ui = useApp((s) => s.ui);
+  const info = useApp((s) => s.info);
+  return (
+    <div className="space-y-6">
+      <Field label={t('language')}>
+        <Segmented value={ui.language} onChange={(language) => void setUi({ language })} options={[{ value: 'ar', label: 'العربية' }, { value: 'en', label: 'English' }]} />
+      </Field>
+      <Field label={t('theme')}>
+        <Segmented
+          value={ui.theme}
+          onChange={(theme) => void setUi({ theme })}
+          options={[
+            { value: 'dark', label: t('themeDark') },
+            { value: 'light', label: t('themeLight') },
+            { value: 'system', label: t('themeSystem') },
+          ]}
+        />
+      </Field>
+      <Field label={t('defaultMode')}>
+        <Segmented<PermissionMode>
+          value={ui.mode}
+          onChange={(mode) => void setUi({ mode })}
+          options={[
+            { value: 'ask', label: t('modeAsk'), title: t('modeAskHint') },
+            { value: 'auto', label: t('modeAuto'), title: t('modeAutoHint') },
+            { value: 'plan', label: t('modePlan'), title: t('modePlanHint') },
+          ]}
+        />
+      </Field>
+      {info && (
+        <div className="space-y-1.5 rounded-xl border border-line bg-panel2/50 p-4 text-[13px]">
+          <Row label={t('version')} value={info.version} />
+          <Row label={t('dataDir')} value={info.dataDir} mono />
+          <Row label={t('shell')} value={info.shell} />
+          <p className="pt-1 text-[12px] text-muted">{t('sharedWithCli')}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const Row = ({ label, value, mono }: { label: string; value: string; mono?: boolean }) => (
+  <div className="flex gap-3">
+    <span className="w-32 shrink-0 text-muted">{label}</span>
+    <span className={cx('min-w-0 break-all', mono && 'ltr-block font-mono text-[12px]')}>{value}</span>
+  </div>
+);
+
+// ---------------- Providers ----------------
+
+type KeyMode = 'paste' | 'env' | 'none';
+
+function AddProvider({ onDone }: { onDone: () => void }) {
+  const t = useT();
+  const [presets, setPresets] = useState<ProviderPresetView[]>([]);
+  const [presetId, setPresetId] = useState('openrouter');
+  const [name, setName] = useState('');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [keyMode, setKeyMode] = useState<KeyMode>('paste');
+  const [key, setKey] = useState('');
+  const [env, setEnv] = useState('');
+  const [busy, setBusy] = useState(false);
+  const providerList = useApp((s) => s.providers);
+  const existing = useMemo(() => providerList.map((p) => p.name), [providerList]);
+
+  useEffect(() => {
+    void api.call('providers.presets').then(setPresets);
+  }, []);
+
+  useEffect(() => {
+    const preset = presets.find((p) => p.id === presetId);
+    let base = preset?.id ?? '';
+    for (let i = 2; base && existing.includes(base); i++) base = `${preset!.id}-${i}`;
+    setName(base);
+    setBaseUrl(preset?.baseUrl ?? '');
+    setEnv(preset?.apiKeyEnv ?? '');
+    setKeyMode(preset?.local ? 'none' : 'paste');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presetId, presets]);
+
+  const save = async () => {
+    setBusy(true);
+    const added = await attempt(() =>
+      api.call('providers.add', {
+        name,
+        baseUrl,
+        apiKey: keyMode === 'paste' ? key : undefined,
+        apiKeyEnv: keyMode === 'env' ? env : undefined,
+      }),
+    );
+    setBusy(false);
+    if (!added) return;
+    await refreshProviders();
+    if (!useApp.getState().defaultModel) {
+      const first = useApp.getState().models.find((m) => m.providerName === added.name);
+      if (first) {
+        await api.call('models.setDefault', first.ref);
+        await refreshProviders();
+      }
+    }
+    await refreshDetail();
+    toast(`${added.name}: ${added.modelCount} ${t('modelsCount')}`);
+    onDone();
+  };
+
+  return (
+    <div className="space-y-4 rounded-xl border border-accent/40 bg-accent-soft/30 p-4">
+      <Field label={t('preset')}>
+        <Select value={presetId} onChange={(e) => setPresetId(e.target.value)} className="w-full">
+          {presets.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label}
+            </option>
+          ))}
+          <option value="">{t('custom')}</option>
+        </Select>
+      </Field>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label={t('name')}>
+          <Input value={name} onChange={(e) => setName(e.target.value)} dir="ltr" placeholder="my-provider" />
+        </Field>
+        <Field label={t('baseUrl')}>
+          <Input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} dir="ltr" placeholder="https://api.example.com/v1" />
+        </Field>
+      </div>
+      <Field label={t('apiKey')} hint={keyMode === 'paste' ? t('keyEncrypted') : undefined}>
+        <div className="space-y-2">
+          <Segmented<KeyMode>
+            value={keyMode}
+            onChange={setKeyMode}
+            options={[
+              { value: 'paste', label: t('keyPaste') },
+              { value: 'env', label: t('keyEnv') },
+              { value: 'none', label: t('keyNone') },
+            ]}
+          />
+          {keyMode === 'paste' && <Input type="password" value={key} onChange={(e) => setKey(e.target.value)} dir="ltr" placeholder="sk-…" autoComplete="off" />}
+          {keyMode === 'env' && <Input value={env} onChange={(e) => setEnv(e.target.value)} dir="ltr" placeholder="OPENROUTER_API_KEY" />}
+        </div>
+      </Field>
+      <div className="flex justify-end gap-2">
+        <Button onClick={onDone}>{t('cancel')}</Button>
+        <Button variant="primary" onClick={() => void save()} disabled={busy || !name || !baseUrl || (keyMode === 'paste' && !key) || (keyMode === 'env' && !env)}>
+          {busy ? <Spinner /> : <Plug size={15} />}
+          {busy ? t('adding') : t('add')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function Providers() {
+  const t = useT();
+  const providers = useApp((s) => s.providers);
+  const [adding, setAdding] = useState(providers.length === 0);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [status, setStatus] = useState<Record<string, string>>({});
+
+  const run = async (name: string, what: 'test' | 'sync') => {
+    setBusy(`${name}:${what}`);
+    if (what === 'test') {
+      const r = await attempt(() => api.call('providers.test', name));
+      if (r) setStatus((s) => ({ ...s, [name]: r.ok ? `${t('testOk')} · ${r.latencyMs}ms · ${r.modelCount} ${t('modelsCount')}` : `✗ ${r.error}` }));
+    } else {
+      const n = await attempt(() => api.call('providers.sync', name));
+      if (n !== undefined) setStatus((s) => ({ ...s, [name]: `${n} ${t('modelsCount')}` }));
+      await refreshProviders();
+    }
+    setBusy(null);
+  };
+
+  return (
+    <div className="space-y-3">
+      {!adding && (
+        <Button variant="primary" onClick={() => setAdding(true)}>
+          <Plug size={15} />
+          {t('addProvider')}
+        </Button>
+      )}
+      {adding && <AddProvider onDone={() => setAdding(false)} />}
+      {providers.length === 0 && !adding && <p className="text-muted">{t('noProviders')}</p>}
+      {providers.map((p) => (
+        <div key={p.id} className="rounded-xl border border-line p-4">
+          <div className="flex items-center gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold" dir="ltr">{p.name}</span>
+                <Badge tone={p.keyStatus === 'none' ? 'muted' : 'ok'}>
+                  <KeyRound size={11} />
+                  {p.keyStatus}
+                </Badge>
+                <Badge>
+                  {p.modelCount} {t('modelsCount')}
+                </Badge>
+              </div>
+              <div className="ltr-block mt-1 truncate font-mono text-[12px] text-muted">{p.baseUrl}</div>
+            </div>
+            <label className="flex items-center gap-1.5 text-[12.5px] text-muted">
+              <input
+                type="checkbox"
+                checked={p.enabled}
+                onChange={(e) => void attempt(async () => (await api.call('providers.update', p.name, { enabled: e.target.checked }), await refreshProviders()))}
+              />
+              {t('enabled')}
+            </label>
+            <Button size="sm" onClick={() => void run(p.name, 'test')} disabled={busy !== null}>
+              {busy === `${p.name}:test` ? <Spinner size={12} /> : <Check size={13} />}
+              {t('test')}
+            </Button>
+            <Button size="sm" onClick={() => void run(p.name, 'sync')} disabled={busy !== null}>
+              {busy === `${p.name}:sync` ? <Spinner size={12} /> : <RefreshCw size={13} />}
+              {t('sync')}
+            </Button>
+            <IconButton
+              label={t('remove')}
+              onClick={() => {
+                if (window.confirm(`${t('remove')} ${p.name}?`)) void attempt(async () => (await api.call('providers.remove', p.name), await refreshProviders()));
+              }}
+            >
+              <Trash2 size={15} />
+            </IconButton>
+          </div>
+          {status[p.name] && (
+            <div className={cx('mt-2 text-[12.5px]', status[p.name]!.startsWith('✗') ? 'text-bad' : 'text-ok')} dir="auto">
+              {status[p.name]}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------------- Models ----------------
+
+function Models() {
+  const t = useT();
+  const models = useApp((s) => s.models);
+  const providers = useApp((s) => s.providers);
+  const defaultModel = useApp((s) => s.defaultModel);
+  const [titleModel, setTitleModel] = useState<string | null>(null);
+  const [filter, setFilter] = useState('');
+  const [manualProvider, setManualProvider] = useState(providers[0]?.name ?? '');
+  const [manualId, setManualId] = useState('');
+
+  useEffect(() => {
+    void api.call('models.titleModel').then(setTitleModel);
+  }, []);
+
+  const shown = useMemo(() => models.filter((m) => m.ref.toLowerCase().includes(filter.toLowerCase())).slice(0, 300), [models, filter]);
+
+  return (
+    <div className="space-y-5">
+      <div className="grid grid-cols-2 gap-3">
+        <Field label={t('defaultModel')}>
+          <Select
+            value={defaultModel ?? ''}
+            onChange={(e) => void attempt(async () => (await api.call('models.setDefault', e.target.value), await refreshProviders()))}
+            className="w-full font-mono text-[12.5px]"
+            dir="ltr"
+          >
+            {!defaultModel && <option value="">—</option>}
+            {models.filter((m) => m.enabled).map((m) => (
+              <option key={m.ref} value={m.ref}>
+                {m.ref}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label={t('titleModel')}>
+          <Select
+            value={titleModel ?? ''}
+            onChange={(e) =>
+              void attempt(async () => setTitleModel(await api.call('models.setTitleModel', e.target.value === '' ? null : e.target.value)))
+            }
+            className="w-full font-mono text-[12.5px]"
+            dir="ltr"
+          >
+            <option value="">{t('titleDefault')}</option>
+            <option value="off">{t('titleOff')}</option>
+            {models.filter((m) => m.enabled).map((m) => (
+              <option key={m.ref} value={m.ref}>
+                {m.ref}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      </div>
+
+      <div className="flex items-end gap-2 rounded-xl border border-line p-3">
+        <Field label={t('addModel')}>
+          <div className="flex gap-2">
+            <Select value={manualProvider} onChange={(e) => setManualProvider(e.target.value)} dir="ltr">
+              {providers.map((p) => (
+                <option key={p.id} value={p.name}>
+                  {p.name}
+                </option>
+              ))}
+            </Select>
+            <Input value={manualId} onChange={(e) => setManualId(e.target.value)} placeholder={t('modelId')} dir="ltr" className="w-72" />
+            <Button
+              disabled={!manualProvider || !manualId.trim()}
+              onClick={() => void attempt(async () => (await api.call('models.add', manualProvider, manualId.trim()), setManualId(''), await refreshProviders()))}
+            >
+              {t('add')}
+            </Button>
+          </div>
+        </Field>
+      </div>
+
+      <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t('filter')} dir="ltr" />
+      <div className="overflow-hidden rounded-xl border border-line">
+        <table className="w-full text-[12.5px]">
+          <thead className="bg-panel2 text-muted">
+            <tr>
+              <th className="px-3 py-2 text-start font-medium">ID</th>
+              <th className="px-3 py-2 text-start font-medium">{t('context')}</th>
+              <th className="px-3 py-2 text-start font-medium">$ / 1M</th>
+              <th className="px-3 py-2 text-start font-medium">{t('tools')}</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((m) => (
+              <tr key={m.ref} className="border-t border-line">
+                <td className="ltr-block px-3 py-1.5 font-mono">{m.ref}</td>
+                <td className="px-3 py-1.5 text-muted">{formatTokens(m.contextWindow)}</td>
+                <td className="px-3 py-1.5 text-muted" dir="ltr">
+                  {m.priceInput == null ? '–' : `${m.priceInput} / ${m.priceOutput}`}
+                </td>
+                <td className="px-3 py-1.5">{m.supportsTools === null ? <span className="text-muted">?</span> : m.supportsTools ? <Check size={13} className="text-ok" /> : <X size={13} className="text-muted" />}</td>
+                <td className="px-3 py-1.5 text-end">
+                  {m.ref === defaultModel ? (
+                    <Badge tone="accent">
+                      <Star size={11} />
+                      {t('isDefault')}
+                    </Badge>
+                  ) : (
+                    <button type="button" className="text-[12px] text-accent hover:underline" onClick={() => void attempt(async () => (await api.call('models.setDefault', m.ref), await refreshProviders()))}>
+                      {t('setDefault')}
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ---------------- Permissions ----------------
+
+const ACTION_TONE: Record<RuleAction, 'ok' | 'warn' | 'bad'> = { allow: 'ok', ask: 'warn', deny: 'bad' };
+
+function RuleList({ rules, onRemove }: { rules: Record<RuleAction, string[]>; onRemove?: (rule: string) => void }) {
+  const t = useT();
+  const rows = (['deny', 'ask', 'allow'] as RuleAction[]).flatMap((a) => rules[a].map((r) => ({ a, r })));
+  if (rows.length === 0) return <p className="text-[12.5px] text-muted">{t('noRules')}</p>;
+  return (
+    <ul className="space-y-1">
+      {rows.map(({ a, r }) => (
+        <li key={`${a}:${r}`} className="flex items-center gap-2">
+          <Badge tone={ACTION_TONE[a]} className="w-12 justify-center">
+            {a}
+          </Badge>
+          <code className="ltr-block min-w-0 flex-1 truncate font-mono text-[12.5px]">{r}</code>
+          {onRemove && (
+            <IconButton label={t('remove')} className="size-7" onClick={() => onRemove(r)}>
+              <Trash2 size={13} />
+            </IconButton>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Permissions() {
+  const t = useT();
+  const projectId = useApp((s) => s.activeProjectId);
+  const sessionId = useApp((s) => s.activeSessionId);
+  const [sets, setSets] = useState<RuleSets | null>(null);
+  const [scope, setScope] = useState<'project' | 'global'>('project');
+  const [action, setAction] = useState<RuleAction>('allow');
+  const [rule, setRule] = useState('');
+
+  const load = async () => projectId && setSets(await api.call('permissions.get', projectId, sessionId ?? undefined));
+  useEffect(() => {
+    void attempt(load);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, sessionId]);
+
+  if (!projectId) return <p className="text-muted">{t('openProjectFirst')}</p>;
+  const remove = (s: 'project' | 'global') => (r: string) => void attempt(async () => (await api.call('permissions.remove', s, r, projectId), await load()));
+
+  return (
+    <div className="space-y-5">
+      <div className="space-y-1 text-[13px] text-muted">
+        <p>{t('rulesIntro')}</p>
+        <p className="ltr-block font-mono text-[12px]">{t('ruleExamples')}</p>
+      </div>
+      <form
+        className="flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (rule.trim()) void attempt(async () => (await api.call('permissions.add', scope, action, rule.trim(), projectId), setRule(''), await load()));
+        }}
+      >
+        <Select value={scope} onChange={(e) => setScope(e.target.value as 'project' | 'global')}>
+          <option value="project">{t('scopeProject')}</option>
+          <option value="global">{t('scopeGlobal')}</option>
+        </Select>
+        <Select value={action} onChange={(e) => setAction(e.target.value as RuleAction)} dir="ltr">
+          <option value="allow">allow</option>
+          <option value="ask">ask</option>
+          <option value="deny">deny</option>
+        </Select>
+        <Input value={rule} onChange={(e) => setRule(e.target.value)} placeholder="run_command(npm test*)" dir="ltr" className="flex-1 font-mono" />
+        <Button variant="primary" type="submit" disabled={!rule.trim()}>
+          {t('add')}
+        </Button>
+      </form>
+      {sets && (
+        <div className="grid gap-3">
+          {sets.session && (
+            <Section title={t('scopeSession')} note={t('readOnly')}>
+              <RuleList rules={sets.session} />
+            </Section>
+          )}
+          <Section title={t('scopeProject')}>
+            <RuleList rules={sets.project} onRemove={remove('project')} />
+          </Section>
+          <Section title={t('scopeFile')} note={t('readOnly')}>
+            {sets.fileError && <p className="mb-2 text-[12.5px] text-bad">{sets.fileError}</p>}
+            <RuleList rules={sets.file} />
+          </Section>
+          <Section title={t('scopeGlobal')}>
+            <RuleList rules={sets.global} onRemove={remove('global')} />
+          </Section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const Section = ({ title, note, children }: { title: string; note?: string; children: ReactNode }) => (
+  <div className="rounded-xl border border-line p-3.5">
+    <div className="mb-2.5 flex items-center gap-2 text-[13px] font-semibold">
+      {title}
+      {note && <span className="font-normal text-muted">· {note}</span>}
+    </div>
+    {children}
+  </div>
+);
+
+// ---------------- Memory ----------------
+
+function MemoryTab() {
+  const t = useT();
+  const lang = useApp((s) => s.ui.language);
+  const projectId = useApp((s) => s.activeProjectId);
+  const [items, setItems] = useState<Memory[]>([]);
+  const [text, setText] = useState('');
+  const [global, setGlobal] = useState(false);
+  const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
+
+  const load = async () => projectId && setItems(await api.call('memory.list', projectId));
+  useEffect(() => {
+    void attempt(load);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
+
+  if (!projectId) return <p className="text-muted">{t('openProjectFirst')}</p>;
+
+  return (
+    <div className="space-y-4">
+      <p className="text-[13px] text-muted">{t('memoryIntro')}</p>
+      <form
+        className="flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (text.trim()) void attempt(async () => (await api.call('memory.add', global ? null : projectId, text), setText(''), await load()));
+        }}
+      >
+        <Select value={global ? 'g' : 'p'} onChange={(e) => setGlobal(e.target.value === 'g')}>
+          <option value="p">{t('memoryProject')}</option>
+          <option value="g">{t('memoryGlobal')}</option>
+        </Select>
+        <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('memoryPlaceholder')} dir="auto" className="flex-1" />
+        <Button variant="primary" type="submit" disabled={!text.trim()}>
+          {t('add')}
+        </Button>
+      </form>
+      {items.length === 0 && <p className="text-muted">{t('noMemories')}</p>}
+      <ul className="space-y-2">
+        {items.map((m) => (
+          <li key={m.id} className="flex items-start gap-3 rounded-xl border border-line px-3.5 py-2.5">
+            <Badge tone={m.projectId ? 'muted' : 'accent'} className="mt-0.5 shrink-0">
+              m{m.id} · {m.projectId ? t('memoryProject') : t('memoryGlobal')}
+            </Badge>
+            {editing?.id === m.id ? (
+              <form
+                className="flex flex-1 gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void attempt(async () => (await api.call('memory.update', m.id, editing.text), setEditing(null), await load()));
+                }}
+              >
+                <Input autoFocus value={editing.text} onChange={(e) => setEditing({ id: m.id, text: e.target.value })} dir="auto" />
+                <Button type="submit" size="sm">
+                  {t('save')}
+                </Button>
+              </form>
+            ) : (
+              <button type="button" className="min-w-0 flex-1 text-start text-[13.5px]" dir="auto" title={t('edit')} onClick={() => setEditing({ id: m.id, text: m.content })}>
+                {m.content}
+              </button>
+            )}
+            <span className="shrink-0 text-[11.5px] text-muted">
+              {m.source === 'agent' ? t('byAgent') : t('byYou')} · {timeAgo(m.updatedAt, lang)}
+            </span>
+            <IconButton label={t('remove')} className="size-7" onClick={() => void attempt(async () => (await api.call('memory.remove', m.id), await load()))}>
+              <Trash2 size={13} />
+            </IconButton>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+// ---------------- Shell ----------------
+
+const TABS: { id: SettingsTab; label: MessageKey; icon: ReactNode }[] = [
+  { id: 'general', label: 'general', icon: <SlidersHorizontal size={15} /> },
+  { id: 'providers', label: 'providers', icon: <Plug size={15} /> },
+  { id: 'models', label: 'models', icon: <Cpu size={15} /> },
+  { id: 'permissions', label: 'permissions', icon: <Shield size={15} /> },
+  { id: 'memory', label: 'memory', icon: <Brain size={15} /> },
+];
+
+export function Settings({ tab }: { tab: SettingsTab }) {
+  const t = useT();
+  const close = () => useApp.setState({ settingsTab: null });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  return (
+    <div className="fixed inset-0 z-30 flex bg-black/45 p-8 backdrop-blur-[2px]" onMouseDown={close}>
+      <div className="mx-auto flex h-full w-full max-w-5xl overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
+        <nav className="w-52 shrink-0 space-y-0.5 border-e border-line bg-panel2/40 p-3">
+          <h2 className="px-2.5 pt-1 pb-3 text-[15px] font-semibold">{t('settings')}</h2>
+          {TABS.map((x) => (
+            <button
+              key={x.id}
+              type="button"
+              onClick={() => useApp.setState({ settingsTab: x.id })}
+              className={cx('flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px]', tab === x.id ? 'bg-panel font-medium shadow-sm' : 'text-muted hover:text-fg')}
+            >
+              {x.icon}
+              {t(x.label)}
+            </button>
+          ))}
+        </nav>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex h-14 shrink-0 items-center justify-between border-b border-line px-6">
+            <h3 className="text-[15px] font-semibold">{t(TABS.find((x) => x.id === tab)!.label)}</h3>
+            <IconButton label={t('close')} onClick={close}>
+              <X size={17} />
+            </IconButton>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+            {tab === 'general' && <General />}
+            {tab === 'providers' && <Providers />}
+            {tab === 'models' && <Models />}
+            {tab === 'permissions' && <Permissions />}
+            {tab === 'memory' && <MemoryTab />}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

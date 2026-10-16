@@ -1,0 +1,404 @@
+import { ArrowUp, ClipboardCopy, GitBranch, GitFork, ListTodo, MoreHorizontal, Sparkles, Square, Trash2, Undo2, Wrench } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { PermissionMode, RewindView, SessionNodeView } from '../../../shared/api';
+import { useT } from '../i18n';
+import {
+  adoptDetail,
+  api,
+  attempt,
+  openSession,
+  refreshDetail,
+  refreshSessions,
+  sendMessage,
+  setMode,
+  setUi,
+  stopTurn,
+  toast,
+  useApp,
+} from '../store';
+import { MessageList } from './MessageList';
+import { TodoList } from './ToolCard';
+import { Badge, Button, IconButton, Modal, Segmented, Select, cx, timeAgo } from './ui';
+
+function ModelPicker() {
+  const t = useT();
+  // Select raw state and derive: a selector returning a fresh array would re-render forever.
+  const allModels = useApp((s) => s.models);
+  const models = useMemo(() => allModels.filter((m) => m.enabled), [allModels]);
+  const detail = useApp((s) => s.detail);
+  const current = detail?.modelRef ?? '';
+  return (
+    <Select
+      value={current}
+      onChange={(e) => detail && void attempt(async () => adoptDetail(await api.call('sessions.setModel', detail.session.id, e.target.value)))}
+      className="max-w-64 font-mono text-[12.5px]"
+      title={t('models')}
+      dir="ltr"
+    >
+      {!current && <option value="">—</option>}
+      {current && !models.some((m) => m.ref === current) && <option value={current}>{current}</option>}
+      {models.map((m) => (
+        <option key={m.ref} value={m.ref}>
+          {m.ref}
+        </option>
+      ))}
+    </Select>
+  );
+}
+
+function Header({ onTree }: { onTree: () => void }) {
+  const t = useT();
+  const detail = useApp((s) => s.detail)!;
+  const ui = useApp((s) => s.ui);
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState('');
+  const [menu, setMenu] = useState(false);
+  const id = detail.session.id;
+
+  const rename = async () => {
+    setEditing(false);
+    if (title.trim() && title !== detail.session.title) {
+      adoptDetail(await api.call('sessions.rename', id, title.trim()));
+    }
+  };
+
+  const menuItem = (icon: ReactNode, label: string, action: () => void | Promise<void>, danger?: boolean) => (
+    <button
+      type="button"
+      className={cx('flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-start text-[13px] hover:bg-panel2', danger && 'text-bad')}
+      onClick={() => {
+        setMenu(false);
+        void attempt(async () => action());
+      }}
+    >
+      {icon}
+      {label}
+    </button>
+  );
+
+  return (
+    <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line px-4">
+      <div className="min-w-0 flex-1">
+        {editing ? (
+          <input
+            autoFocus
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            onBlur={() => void rename()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void rename();
+              if (e.key === 'Escape') setEditing(false);
+            }}
+            className="w-full rounded-md border border-accent bg-panel px-2 py-1 text-[14.5px] font-semibold outline-none"
+            dir="auto"
+          />
+        ) : (
+          <button
+            type="button"
+            title={t('rename')}
+            onClick={() => {
+              setTitle(detail.session.title ?? '');
+              setEditing(true);
+            }}
+            className="max-w-full truncate rounded-md px-1 text-start text-[14.5px] font-semibold hover:bg-panel2"
+            dir="auto"
+          >
+            {detail.session.parentSessionId && <GitBranch size={13} className="me-1.5 inline text-muted" />}
+            {detail.session.title ?? t('untitled')}
+          </button>
+        )}
+      </div>
+
+      {detail.toolMode === 'xml' && ui.tools && (
+        <span title={t('xmlModeHint')}>
+          <Badge tone="warn">{t('xmlMode')}</Badge>
+        </span>
+      )}
+      <ModelPicker />
+      <Segmented<PermissionMode>
+        value={ui.mode}
+        onChange={(m) => void setMode(m)}
+        options={[
+          { value: 'ask', label: t('modeAsk'), title: t('modeAskHint') },
+          { value: 'auto', label: t('modeAuto'), title: t('modeAutoHint') },
+          { value: 'plan', label: t('modePlan'), title: t('modePlanHint') },
+        ]}
+      />
+      <IconButton label={ui.tools ? t('tools') : t('toolsOffHint')} onClick={() => void setUi({ tools: !ui.tools })} className={ui.tools ? 'text-accent' : ''}>
+        <Wrench size={16} />
+      </IconButton>
+
+      <div className="relative">
+        <IconButton label="…" onClick={() => setMenu(!menu)}>
+          <MoreHorizontal size={17} />
+        </IconButton>
+        {menu && (
+          <>
+            <div className="fixed inset-0 z-10" onClick={() => setMenu(false)} />
+            <div className="absolute end-0 top-9 z-20 w-56 rounded-xl border border-line bg-panel p-1.5 shadow-xl">
+              {menuItem(<Sparkles size={14} />, t('generateTitle'), async () => {
+                await api.call('sessions.generateTitle', id);
+                await refreshDetail(id);
+                if (detail.session.projectId) await refreshSessions(detail.session.projectId);
+              })}
+              {menuItem(<GitFork size={14} />, t('fork'), async () => adoptDetail(await api.call('sessions.fork', id)))}
+              {menuItem(<GitBranch size={14} />, t('tree'), onTree)}
+              {menuItem(<ClipboardCopy size={14} />, t('exportMd'), async () => {
+                await navigator.clipboard.writeText(await api.call('sessions.exportMarkdown', id));
+                toast(t('copied'));
+              })}
+              <div className="my-1 border-t border-line" />
+              {menuItem(
+                <Trash2 size={14} />,
+                t('deleteChat'),
+                async () => {
+                  if (!window.confirm(t('confirmDelete'))) return;
+                  await api.call('sessions.remove', id);
+                  useApp.setState({ activeSessionId: null, detail: null });
+                  if (detail.session.projectId) await refreshSessions(detail.session.projectId);
+                },
+                true,
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </header>
+  );
+}
+
+function Composer() {
+  const t = useT();
+  const draft = useApp((s) => s.draft);
+  const detail = useApp((s) => s.detail);
+  const running = useApp((s) => (s.activeSessionId ? Boolean(s.running[s.activeSessionId]) : false));
+  const [showTodos, setShowTodos] = useState(true);
+  const area = useRef<HTMLTextAreaElement>(null);
+  const todos = detail?.todos ?? [];
+  const noModel = detail ? !detail.modelRef : false;
+
+  useEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
+  }, [draft]);
+
+  useEffect(() => area.current?.focus(), [detail?.session.id]);
+
+  const submit = async () => {
+    const text = draft.trim();
+    if (!text || running) return;
+    useApp.setState({ draft: '' });
+    if (!(await sendMessage(text))) useApp.setState({ draft: text });
+  };
+
+  const openTodos = todos.filter((x) => x.status !== 'completed').length;
+
+  return (
+    <div className="shrink-0 px-6 pb-5">
+      <div className="mx-auto max-w-3xl">
+        {todos.length > 0 && (
+          <div className="mb-2 rounded-xl border border-line bg-panel px-3.5 py-2.5">
+            <button type="button" onClick={() => setShowTodos(!showTodos)} className="flex w-full items-center gap-2 text-[12.5px] font-medium text-muted">
+              <ListTodo size={14} />
+              {t('todos')} · {todos.length - openTodos}/{todos.length}
+            </button>
+            {showTodos && (
+              <div className="mt-2">
+                <TodoList todos={todos} />
+              </div>
+            )}
+          </div>
+        )}
+        <div className="flex items-end gap-2 rounded-2xl border border-line bg-panel p-2 shadow-sm focus-within:border-accent/60">
+          <textarea
+            ref={area}
+            value={draft}
+            onChange={(e) => useApp.setState({ draft: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void submit();
+              }
+            }}
+            rows={1}
+            dir="auto"
+            placeholder={noModel ? t('pickModel') : t('composerPlaceholder')}
+            disabled={noModel}
+            className="max-h-64 min-h-10 flex-1 resize-none bg-transparent px-2 py-2 text-[14px] leading-6 outline-none placeholder:text-muted/70"
+          />
+          {running ? (
+            <Button variant="subtle" className="size-10 rounded-xl p-0" onClick={stopTurn} title={t('stop')}>
+              <Square size={15} fill="currentColor" />
+            </Button>
+          ) : (
+            <Button variant="primary" className="size-10 rounded-xl p-0" onClick={() => void submit()} disabled={!draft.trim() || noModel} title={t('send')}>
+              <ArrowUp size={18} />
+            </Button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RewindDialog({ seq, onClose }: { seq: number; onClose: () => void }) {
+  const t = useT();
+  const detail = useApp((s) => s.detail)!;
+  const [files, setFiles] = useState(true);
+  const [chat, setChat] = useState(true);
+  const undone = detail.turns.filter((x) => x.seq >= seq);
+  const paths = useMemo(() => [...new Set(undone.flatMap((x) => x.files))], [undone]);
+  const rel = (p: string) => (p.toLowerCase().startsWith(detail.cwd.toLowerCase()) ? p.slice(detail.cwd.length + 1).replaceAll('\\', '/') : p);
+
+  const run = async () => {
+    const result: RewindView | undefined = await attempt(() => api.call('sessions.rewind', detail.session.id, seq, { files, conversation: chat }));
+    onClose();
+    if (!result) return;
+    await refreshDetail(detail.session.id);
+    if (chat) useApp.setState({ draft: result.prompt });
+    toast(`${t('rewindDone')}${chat ? ` — ${t('yourMessage')}` : ''}`);
+  };
+
+  return (
+    <Modal
+      title={t('rewindTitle')}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t('cancel')}</Button>
+          <Button variant="primary" onClick={() => void run()} disabled={!files && !chat}>
+            <Undo2 size={15} />
+            {t('confirm')}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3 text-[13.5px]">
+        <p className="text-muted">{t('rewindBody')}</p>
+        <div className="rounded-lg bg-panel2 px-3 py-2 whitespace-pre-wrap" dir="auto">
+          {undone[0]?.prompt}
+        </div>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={files} onChange={(e) => setFiles(e.target.checked)} />
+          {t('rewindFiles')} {paths.length > 0 && <Badge>{paths.length}</Badge>}
+        </label>
+        {files && paths.length > 0 && (
+          <ul className="ltr-block ms-6 max-h-36 overflow-auto font-mono text-[12px] text-muted">
+            {paths.map((p) => (
+              <li key={p}>{rel(p)}</li>
+            ))}
+          </ul>
+        )}
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={chat} onChange={(e) => setChat(e.target.checked)} />
+          {t('rewindChat')} <Badge>{undone.length}</Badge>
+        </label>
+        <p className="text-[12px] text-warn">{t('rewindNote')}</p>
+      </div>
+    </Modal>
+  );
+}
+
+function TreeDialog({ onClose }: { onClose: () => void }) {
+  const t = useT();
+  const lang = useApp((s) => s.ui.language);
+  const detail = useApp((s) => s.detail)!;
+  const [tree, setTree] = useState<SessionNodeView | null>(null);
+  useEffect(() => {
+    void attempt(async () => setTree(await api.call('sessions.tree', detail.session.id)));
+  }, [detail.session.id]);
+
+  const Node = ({ node, depth }: { node: SessionNodeView; depth: number }) => (
+    <div>
+      <button
+        type="button"
+        onClick={() => {
+          onClose();
+          void openSession(node.session.id);
+        }}
+        className={cx('flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-[13px] hover:bg-panel2', node.session.id === detail.session.id && 'bg-accent-soft')}
+        style={{ paddingInlineStart: `${10 + depth * 22}px` }}
+      >
+        {depth > 0 && <GitBranch size={13} className="shrink-0 text-muted" />}
+        <span className="min-w-0 flex-1 truncate" dir="auto">
+          {node.session.title ?? t('untitled')}
+        </span>
+        {node.branchedAfterTurn !== null && (
+          <span className="text-[11.5px] text-muted">
+            {t('afterTurn')} {node.branchedAfterTurn}
+          </span>
+        )}
+        <span className="text-[11.5px] text-muted">
+          {node.session.messageCount} {t('messagesShort')} · {timeAgo(node.session.updatedAt, lang)}
+        </span>
+        {node.session.id === detail.session.id && <Badge tone="accent">{t('current')}</Badge>}
+      </button>
+      {node.children.map((c) => (
+        <Node key={c.session.id} node={c} depth={depth + 1} />
+      ))}
+    </div>
+  );
+
+  return (
+    <Modal title={t('treeTitle')} onClose={onClose} wide>
+      {tree ? <Node node={tree} depth={0} /> : null}
+    </Modal>
+  );
+}
+
+export function ChatView() {
+  const t = useT();
+  const detail = useApp((s) => s.detail);
+  const sessionId = detail?.session.id ?? '';
+  const live = useApp((s) => s.live[sessionId]);
+  const running = useApp((s) => Boolean(s.running[sessionId]));
+  const allApprovals = useApp((s) => s.approvals);
+  const approvals = useMemo(() => allApprovals.filter((a) => a.sessionId === sessionId), [allApprovals, sessionId]);
+  const lastTurn = useApp((s) => s.lastTurn[sessionId]);
+  const error = useApp((s) => s.turnError[sessionId]);
+  const [rewindSeq, setRewindSeq] = useState<number | null>(null);
+  const [treeOpen, setTreeOpen] = useState(false);
+
+  if (!detail) return null;
+  const empty = detail.messages.length === 0;
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <Header onTree={() => setTreeOpen(true)} />
+      {empty ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-8 text-center">
+          <div className="mb-2 flex size-12 items-center justify-center rounded-2xl bg-accent-soft text-accent">
+            <Sparkles size={22} />
+          </div>
+          <h2 className="text-[19px] font-semibold">{t('emptyChat')}</h2>
+          <p className="max-w-md text-muted">{t('emptyChatHint')}</p>
+          <p className="ltr-block mt-1 font-mono text-[12px] text-muted/80">{detail.cwd}</p>
+        </div>
+      ) : (
+        <MessageList
+          detail={detail}
+          live={live}
+          running={running}
+          approvals={approvals}
+          lastTurn={lastTurn}
+          error={error}
+          onBranch={(seq) => void attempt(async () => adoptDetail(await api.call('sessions.branch', sessionId, seq)))}
+          onRewind={setRewindSeq}
+        />
+      )}
+      {!running && detail.turns.length > 0 && (
+        <div className="mx-auto mb-1.5 flex w-full max-w-3xl justify-end px-6">
+          <button type="button" className="flex items-center gap-1 text-[12px] text-muted hover:text-fg" onClick={() => setRewindSeq(detail.turns.at(-1)!.seq)}>
+            <Undo2 size={12} /> {t('undoLast')}
+          </button>
+        </div>
+      )}
+      <Composer />
+      {rewindSeq !== null && <RewindDialog seq={rewindSeq} onClose={() => setRewindSeq(null)} />}
+      {treeOpen && <TreeDialog onClose={() => setTreeOpen(false)} />}
+    </div>
+  );
+}
+

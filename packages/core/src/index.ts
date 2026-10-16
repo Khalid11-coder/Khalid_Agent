@@ -52,3 +52,4 @@ export { PermissionService, type EditableScope } from './permission-service.js';
 export { MAX_MEMORY_CHARS, cleanMemory, looksLikeSecret, memoryLabel, memoryPromptSection, memoryTools, parseMemoryId } from './memory.js';
 export { TITLE_INSTRUCTIONS, cleanTitle, titlePrompt } from './titles.js';
 export { sessionTree, type SessionNode } from './branches.js';
+export { sessionToMarkdown } from './export.js';

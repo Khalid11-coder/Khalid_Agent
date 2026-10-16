@@ -11,6 +11,8 @@ export interface KhalidAgentOptions {
   /** Override the database location (':memory:' for tests). */
   dbFile?: string;
   secrets?: SecretCodec;
+  /** better_sqlite3.node built for this runtime (the Electron app passes its own). */
+  nativeBinding?: string;
   fetch?: typeof fetch;
 }
 
@@ -26,7 +28,7 @@ export class KhalidAgent {
   private constructor(options: KhalidAgentOptions) {
     this.dataDir = options.dataDir ?? defaultDataDir();
     this.dbFile = options.dbFile ?? join(this.dataDir, 'khalid_agent.db');
-    this.store = openStore(this.dbFile);
+    this.store = openStore(this.dbFile, { nativeBinding: options.nativeBinding });
     this.secrets = options.secrets ?? new LocalSecretCodec(join(this.dataDir, 'secret.key'));
     this.providers = new ProviderService(this.store, this.secrets, options.fetch);
     this.permissions = new PermissionService(this.store);

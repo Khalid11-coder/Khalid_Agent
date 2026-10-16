@@ -1,0 +1,249 @@
+/**
+ * The contract between the Electron main process and the UI. Every call is `api.call('<ns>.<method>', ...args)`;
+ * main implements exactly this map (see src/main/ipc.ts). Types only — safe to import from the renderer.
+ */
+import type { Memory, ProviderOptions, Session, SessionSummary, StoredMessage, Todo, ToolCall, Usage } from '@khalid-agent/shared';
+
+export type PermissionMode = 'ask' | 'auto' | 'plan';
+export type RuleAction = 'allow' | 'ask' | 'deny';
+export type Language = 'ar' | 'en';
+export type Theme = 'dark' | 'light' | 'system';
+
+export interface ToolResultView {
+  output: string;
+  isError?: boolean;
+  meta?: Record<string, unknown>;
+}
+
+/** AgentEvent from core, minus anything that cannot cross IPC. */
+export type ChatEventPayload =
+  | { type: 'text'; delta: string }
+  | { type: 'reasoning'; delta: string }
+  | { type: 'tool_call_delta'; index: number; name?: string }
+  | { type: 'usage'; usage: Usage }
+  | { type: 'finish'; reason: string }
+  | { type: 'step_start'; step: number }
+  | { type: 'tool_mode_fallback'; reason: string }
+  | { type: 'tool_start'; call: ToolCall; toolName: string; summary: string }
+  | { type: 'tool_end'; call: ToolCall; toolName: string; summary: string; result: ToolResultView; durationMs: number };
+
+export interface TurnSummary {
+  finishReason: string;
+  steps: number;
+  toolCalls: number;
+  usage?: Usage;
+  cost: number | null;
+  durationMs: number;
+  modelRef: string;
+}
+
+export interface ApprovalPrompt {
+  id: string;
+  sessionId: string;
+  callId: string;
+  toolName: string;
+  risk: 'read' | 'write' | 'execute';
+  summary: string;
+  diff?: string;
+  rule?: string;
+  suggestedRules: string[];
+}
+
+export type ApprovalAnswer = { allow: true; remember?: 'session' | 'project' } | { allow: false; feedback?: string };
+
+/** Events pushed from main to the UI. */
+export interface MainEvents {
+  'chat:event': { sessionId: string; event: ChatEventPayload };
+  'chat:approval': ApprovalPrompt;
+  'chat:approval-cancelled': { id: string };
+  'chat:done': { sessionId: string; result?: TurnSummary; error?: string };
+  'session:updated': { sessionId: string };
+}
+
+export interface AppInfo {
+  version: string;
+  dataDir: string;
+  platform: string;
+  shell: string;
+}
+
+export interface UiSettings {
+  language: Language;
+  theme: Theme;
+  mode: PermissionMode;
+  tools: boolean;
+}
+
+export interface ProviderPresetView {
+  id: string;
+  label: string;
+  baseUrl: string;
+  apiKeyEnv?: string;
+  requiresKey: boolean;
+  local?: boolean;
+}
+
+export interface ProviderView {
+  id: string;
+  name: string;
+  baseUrl: string;
+  /** "none" | "$VAR" | "encrypted" — never the key itself. */
+  keyStatus: string;
+  headers: Record<string, string>;
+  options: ProviderOptions;
+  enabled: boolean;
+  modelCount: number;
+}
+
+export interface NewProviderInput {
+  name: string;
+  baseUrl: string;
+  apiKey?: string;
+  apiKeyEnv?: string;
+  headers?: Record<string, string>;
+}
+
+export interface ProviderPatch {
+  name?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  apiKeyEnv?: string;
+  clearKey?: boolean;
+  enabled?: boolean;
+  options?: ProviderOptions;
+}
+
+export interface ModelView {
+  ref: string;
+  providerName: string;
+  modelId: string;
+  contextWindow: number | null;
+  priceInput: number | null;
+  priceOutput: number | null;
+  supportsTools: boolean | null;
+  supportsVision: boolean | null;
+  enabled: boolean;
+}
+
+export interface ProjectView {
+  id: string;
+  name: string;
+  path: string;
+  updatedAt: number;
+  exists: boolean;
+}
+
+export interface TurnView {
+  seq: number;
+  prompt: string;
+  createdAt: number;
+  files: string[];
+}
+
+export interface SessionDetail {
+  session: Session;
+  messages: StoredMessage[];
+  turns: TurnView[];
+  todos: Todo[];
+  /** null when no model is configured yet. */
+  modelRef: string | null;
+  toolMode: 'native' | 'xml' | null;
+  running: boolean;
+  cwd: string;
+}
+
+export interface SessionNodeView {
+  session: SessionSummary;
+  branchedAfterTurn: number | null;
+  children: SessionNodeView[];
+}
+
+export interface SearchHitView {
+  messageId: number;
+  sessionId: string;
+  sessionTitle: string | null;
+  seq: number;
+  role: string;
+  snippet: string;
+  createdAt: number;
+}
+
+export interface RuleSets {
+  session: Required<Record<RuleAction, string[]>> | null;
+  project: Required<Record<RuleAction, string[]>>;
+  file: Required<Record<RuleAction, string[]>>;
+  fileError?: string;
+  global: Required<Record<RuleAction, string[]>>;
+}
+
+export interface RewindView {
+  prompt: string;
+  restored: string[];
+  deleted: string[];
+  removedMessages: number;
+}
+
+export interface ApiMethods {
+  'app.info': () => AppInfo;
+  'app.ui': () => UiSettings;
+  'app.setUi': (patch: Partial<UiSettings>) => UiSettings;
+  'app.pickFolder': () => string | null;
+  'app.openExternal': (url: string) => void;
+  'app.reveal': (path: string) => void;
+
+  'providers.list': () => ProviderView[];
+  'providers.presets': () => ProviderPresetView[];
+  'providers.add': (input: NewProviderInput) => ProviderView;
+  'providers.update': (name: string, patch: ProviderPatch) => ProviderView;
+  'providers.remove': (name: string) => void;
+  'providers.test': (name: string) => { ok: boolean; latencyMs: number; modelCount?: number; error?: string };
+  'providers.sync': (name: string) => number;
+
+  'models.list': () => ModelView[];
+  'models.default': () => string | null;
+  'models.setDefault': (ref: string) => string;
+  'models.titleModel': () => string | null;
+  'models.setTitleModel': (ref: string | 'off' | null) => string | null;
+  'models.add': (provider: string, modelId: string) => ModelView;
+
+  'projects.list': () => ProjectView[];
+  'projects.open': (path: string) => ProjectView;
+
+  'sessions.list': (projectId: string) => SessionSummary[];
+  'sessions.create': (projectId: string, model?: string | null) => SessionDetail;
+  'sessions.get': (id: string) => SessionDetail;
+  'sessions.rename': (id: string, title: string) => SessionDetail;
+  'sessions.generateTitle': (id: string) => string | null;
+  'sessions.setModel': (id: string, ref: string) => SessionDetail;
+  'sessions.remove': (id: string) => void;
+  'sessions.fork': (id: string) => SessionDetail;
+  'sessions.branch': (id: string, turnSeq: number) => SessionDetail;
+  'sessions.tree': (id: string) => SessionNodeView;
+  'sessions.rewind': (id: string, turnSeq: number, options: { files: boolean; conversation: boolean }) => RewindView;
+  'sessions.search': (query: string) => SearchHitView[];
+  'sessions.exportMarkdown': (id: string) => string;
+
+  'chat.send': (sessionId: string, text: string, options: { mode: PermissionMode; tools: boolean }) => void;
+  'chat.stop': (sessionId: string) => void;
+  'chat.respond': (approvalId: string, answer: ApprovalAnswer) => void;
+
+  'permissions.get': (projectId: string, sessionId?: string) => RuleSets;
+  'permissions.add': (scope: 'project' | 'global', action: RuleAction, rule: string, projectId?: string) => string;
+  'permissions.remove': (scope: 'project' | 'global', rule: string, projectId?: string) => boolean;
+
+  'memory.list': (projectId: string) => Memory[];
+  'memory.add': (projectId: string | null, content: string) => Memory;
+  'memory.update': (id: number, content: string) => Memory;
+  'memory.remove': (id: number) => void;
+}
+
+export type ApiMethod = keyof ApiMethods;
+
+/** What preload exposes on `window.ka`. */
+export interface Bridge {
+  call<K extends ApiMethod>(method: K, ...args: Parameters<ApiMethods[K]>): Promise<Awaited<ReturnType<ApiMethods[K]>>>;
+  on<E extends keyof MainEvents>(event: E, listener: (payload: MainEvents[E]) => void): () => void;
+}
+
+export const API_CHANNEL = 'ka:call';
+export const EVENT_NAMES: (keyof MainEvents)[] = ['chat:event', 'chat:approval', 'chat:approval-cancelled', 'chat:done', 'session:updated'];

@@ -16,7 +16,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "ka": "node apps/cli/dist/index.js",
-    "mock": "node scripts/mock-openai.mjs"
+    "mock": "node scripts/mock-openai.mjs",
+    "desktop": "pnpm build && pnpm --filter @khalid-agent/desktop start",
+    "desktop:dev": "pnpm build && pnpm --filter @khalid-agent/desktop dev",
+    "desktop:typecheck": "pnpm --filter @khalid-agent/desktop typecheck"
   },
   "devDependencies": {
     "@types/node": "^24.3.0",

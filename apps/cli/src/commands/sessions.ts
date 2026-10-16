@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import type { Command } from 'commander';
-import { sessionTree, type SessionNode } from '@khalid-agent/core';
-import { messageText, type Session, type StoredMessage } from '@khalid-agent/shared';
+import { sessionToMarkdown, sessionTree, type SessionNode } from '@khalid-agent/core';
+import { messageText, type StoredMessage } from '@khalid-agent/shared';
 import { getAgent } from '../context.js';
 import { confirm } from '../input.js';
 import { c, formatCost, formatTokens, out, shortId, success, table, timeAgo, truncate } from '../ui.js';
@@ -27,26 +27,6 @@ export function printSessionList(projectPath: string | null, limit = 20): void {
       timeAgo(s.updatedAt),
     ]),
   );
-}
-
-export function sessionToMarkdown(session: Session, messages: StoredMessage[]): string {
-  const lines = [
-    `# ${session.title ?? 'Untitled session'}`,
-    '',
-    `- Session: \`${session.id}\``,
-    `- Model: ${session.model ?? '–'}`,
-    `- Created: ${new Date(session.createdAt).toISOString()}`,
-    `- Tokens: ${session.promptTokens} in / ${session.completionTokens} out · Cost: ${formatCost(session.totalCost)}`,
-    '',
-  ];
-  for (const { message, model } of messages) {
-    const heading = message.role === 'assistant' ? `## Assistant${model ? ` · ${model}` : ''}` : `## ${message.role[0]!.toUpperCase()}${message.role.slice(1)}`;
-    lines.push(heading, '');
-    if (message.role === 'assistant' && message.reasoning) lines.push('<details><summary>Reasoning</summary>', '', message.reasoning, '', '</details>', '');
-    lines.push(messageText(message), '');
-    if (message.role === 'assistant') for (const call of message.tool_calls ?? []) lines.push(`> tool call: \`${call.function.name}(${call.function.arguments})\``, '');
-  }
-  return lines.join('\n');
 }
 
 /** Prints the session's family: its root and every fork/branch, marking `currentId`. */

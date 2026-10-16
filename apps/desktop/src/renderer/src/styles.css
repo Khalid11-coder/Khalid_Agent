@@ -1,0 +1,212 @@
+@import 'tailwindcss';
+@import 'highlight.js/styles/github-dark.css';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-bg: var(--ka-bg);
+  --color-panel: var(--ka-panel);
+  --color-panel2: var(--ka-panel2);
+  --color-line: var(--ka-line);
+  --color-fg: var(--ka-fg);
+  --color-muted: var(--ka-muted);
+  --color-accent: var(--ka-accent);
+  --color-accent-soft: var(--ka-accent-soft);
+  --color-ok: var(--ka-ok);
+  --color-warn: var(--ka-warn);
+  --color-bad: var(--ka-bad);
+  --font-sans: 'Segoe UI', 'Noto Sans Arabic', Tahoma, system-ui, sans-serif;
+  --font-mono: 'Cascadia Code', 'Cascadia Mono', Consolas, 'Courier New', monospace;
+}
+
+:root {
+  --ka-bg: #f6f7fb;
+  --ka-panel: #ffffff;
+  --ka-panel2: #eef0f6;
+  --ka-line: #dde1ea;
+  --ka-fg: #161a24;
+  --ka-muted: #667085;
+  --ka-accent: #4c6ef5;
+  --ka-accent-soft: #e6ebff;
+  --ka-ok: #12a150;
+  --ka-warn: #c27803;
+  --ka-bad: #d92d20;
+  color-scheme: light;
+}
+
+.dark {
+  --ka-bg: #0d1017;
+  --ka-panel: #131722;
+  --ka-panel2: #1a1f2c;
+  --ka-line: #262c3b;
+  --ka-fg: #e6e8ee;
+  --ka-muted: #8b93a7;
+  --ka-accent: #6d8cff;
+  --ka-accent-soft: #1c2440;
+  --ka-ok: #3ccf7e;
+  --ka-warn: #f2b84b;
+  --ka-bad: #ff6b5f;
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+  overflow: hidden; /* panels scroll individually; the window never does */
+  background: var(--ka-bg);
+  color: var(--ka-fg);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Arabic reads better slightly larger and with more line height. */
+html[lang='ar'] body {
+  font-size: 14.5px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--ka-accent) 35%, transparent);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--ka-line);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ---------- Markdown ---------- */
+.md {
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.md > :first-child {
+  margin-top: 0;
+}
+.md > :last-child {
+  margin-bottom: 0;
+}
+.md p,
+.md ul,
+.md ol,
+.md pre,
+.md table,
+.md blockquote {
+  margin: 0.6em 0;
+}
+.md ul {
+  list-style: disc;
+  padding-inline-start: 1.4em;
+}
+.md ol {
+  list-style: decimal;
+  padding-inline-start: 1.4em;
+}
+.md li + li {
+  margin-top: 0.2em;
+}
+.md h1,
+.md h2,
+.md h3,
+.md h4 {
+  font-weight: 650;
+  margin: 1em 0 0.4em;
+  line-height: 1.35;
+}
+.md h1 {
+  font-size: 1.35em;
+}
+.md h2 {
+  font-size: 1.2em;
+}
+.md h3 {
+  font-size: 1.05em;
+}
+.md a {
+  color: var(--ka-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.md blockquote {
+  border-inline-start: 3px solid var(--ka-line);
+  padding-inline-start: 0.9em;
+  color: var(--ka-muted);
+}
+.md :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--ka-panel2);
+  border: 1px solid var(--ka-line);
+  border-radius: 5px;
+  padding: 0.1em 0.35em;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.md pre {
+  direction: ltr;
+  text-align: left;
+  background: #0b0e14;
+  border: 1px solid var(--ka-line);
+  border-radius: 10px;
+  overflow: auto;
+}
+.md pre code {
+  display: block;
+  padding: 0.9em 1em;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  background: transparent;
+}
+.md table {
+  border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+}
+.md th,
+.md td {
+  border: 1px solid var(--ka-line);
+  padding: 0.35em 0.7em;
+  text-align: start;
+}
+.md th {
+  background: var(--ka-panel2);
+}
+.md hr {
+  border: 0;
+  border-top: 1px solid var(--ka-line);
+  margin: 1em 0;
+}
+
+/* Code-ish blocks always run left-to-right, even in the Arabic UI. */
+.ltr-block {
+  direction: ltr;
+  text-align: left;
+  unicode-bidi: isolate;
+}
+
+@keyframes ka-blink {
+  50% {
+    opacity: 0;
+  }
+}
+.caret::after {
+  content: '▍';
+  margin-inline-start: 2px;
+  color: var(--ka-accent);
+  animation: ka-blink 1s steps(1) infinite;
+}

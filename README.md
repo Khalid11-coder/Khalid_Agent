@@ -30,6 +30,25 @@ pnpm ka            # then type:  @tool read_file {"path":"README.md"}
 
 To use `ka` from anywhere: `cd apps/cli && pnpm link --global`.
 
+## تطبيق سطح المكتب · Desktop app
+
+```bash
+pnpm desktop          # build and run
+pnpm desktop:dev      # with live reload while developing the UI
+```
+
+The first run downloads two native pieces into `apps/desktop/native` and the Electron package: the Electron binary, and `better-sqlite3` built for Electron (from the project's official prebuilds). Both run through `node apps/desktop/scripts/native.mjs`, which you can also run by hand.
+
+- **Arabic first, fully RTL**, with an English/LTR switch, and dark, light or system theme. Code, diffs and commands always stay left-to-right.
+- Projects and chats in the sidebar, with full-text search across all chats.
+- Streaming answers with Markdown and highlighted code, a collapsible "thinking" section, and a card for each tool call (diffs for edits, output for commands, the todo list).
+- **Inline approvals**: allow, always in this chat, always in this project, or deny with feedback that is sent to the model.
+- Per-message **undo / rewind** (files and/or conversation), **branching** from any message, and a branch tree.
+- Model picker per chat, ask/auto/plan modes, and a tools on/off switch.
+- Settings for providers (presets or any URL; key pasted, from an environment variable, or none), models (default model, title model, manual models), permission rules, and memory.
+
+The desktop app and `ka` share one database (`~/.khalid_agent`), so providers, chats and memory appear in both.
+
 ## الأوامر · Commands
 
 | Command | |
@@ -134,7 +153,7 @@ packages/
   core/       KhalidAgent: ProviderService, Conversation (agent loop, approvals, XML tool fallback), system prompt
 apps/
   cli/        `ka` terminal app
-  desktop/    (next) Electron + React
+  desktop/    Electron + React + Tailwind: main (IPC over core) · preload (typed bridge) · renderer (UI)
 scripts/
   mock-openai.mjs   offline OpenAI-compatible server for tests and development
 ```
@@ -156,6 +175,7 @@ pnpm test         # vitest (uses the mock server; no network needed)
 - [x] **Phase 2** — agent loop + tools (read/write/edit files, search, shell, todos), ask/auto/plan modes, XML tool-call fallback
 - [x] **Phase 3** — permission rules (allow/ask/deny, per command and path, session/project/shared/global), checkpoints, `/undo` and `/rewind`
 - [x] **Phase 4** — project & global memory (agent tools + `ka memory`), `/branch` and `/tree`, LLM-generated titles
-- [ ] **Phase 5** — desktop app (Electron + React, Arabic RTL, diff viewer, terminal)
+- [x] **Phase 5** — desktop app (Electron + React, Arabic RTL, inline approvals, diffs, undo/branch, settings)
+- [ ] **Phase 5b** — embedded terminal panel, image attachments, file tree
 - [ ] **Phase 6** — context compaction, MCP client, sub-agents, skills, hooks
 - [ ] **Phase 7** — packaging, auto-update, docs

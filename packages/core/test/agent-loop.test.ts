@@ -142,6 +142,20 @@ describe('agent loop (native tools)', () => {
     expect(next.finishReason).toBe('stop');
   }, 30_000);
 
+  it('gives every tool call a session-unique id even when the server reuses ids', async () => {
+    // The mock answers with "call_mock_1" every time, like servers that number calls per response.
+    const convo = agent.startConversation({ cwd: projectDir });
+    await convo.send('@tool list_dir {}', { tools });
+    await convo.send('@tool glob {"pattern":"*.md"}', { tools });
+    const ids = convo.history().flatMap((m) => (m.message.role === 'assistant' ? (m.message.tool_calls ?? []).map((c) => c.id) : []));
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids[0]).toBe('call_mock_1'); // unique ids from the provider are kept
+    expect(ids[1]).toMatch(/^[A-Za-z0-9]{9}$/);
+    const results = convo.history().filter((m) => m.message.role === 'tool').map((m) => (m.message as { tool_call_id: string }).tool_call_id);
+    expect(results).toEqual(ids);
+  });
+
   it('restores the todo list when a session is resumed', async () => {
     const convo = agent.startConversation({ cwd: projectDir });
     await convo.send('@tool todo_write {"todos":[{"content":"Write tests","status":"in_progress"}]}', { tools });

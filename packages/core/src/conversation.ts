@@ -366,7 +366,7 @@ export class Conversation {
         break;
       }
 
-      const message = xml ? extractXmlToolCalls(acc.toMessage()) : acc.toMessage();
+      const message = this.withUniqueCallIds(xml ? extractXmlToolCalls(acc.toMessage()) : acc.toMessage());
       const stepCost = computeCost(acc.usage, model);
       if (acc.usage) {
         sawUsage = true;
@@ -646,6 +646,32 @@ export class Conversation {
     // Snapshots of undone turns are spent either way: their files were restored, or their turns are gone.
     snapshots.deleteFrom(this.id, seq);
     return { prompt: turn.prompt, restored, deleted, removedMessages };
+  }
+
+  /**
+   * Some servers omit tool-call ids or reuse them across responses ("call_0" every time). Results are matched
+   * by id, so every call gets an id unique within the session. Generated ids are 9 alphanumeric characters —
+   * the strictest format in use (Mistral) — and ids that are already unique are kept as the provider sent them.
+   */
+  private withUniqueCallIds(message: AssistantMessage): AssistantMessage {
+    if (!message.tool_calls?.length) return message;
+    const used = new Set<string>();
+    for (const m of this.history()) {
+      if (m.message.role === 'assistant') for (const c of m.message.tool_calls ?? []) used.add(c.id);
+    }
+    const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    const fresh = () => {
+      let id: string;
+      do id = Array.from({ length: 9 }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join('');
+      while (used.has(id));
+      return id;
+    };
+    const tool_calls = message.tool_calls.map((call) => {
+      const id = !call.id || used.has(call.id) ? fresh() : call.id;
+      used.add(id);
+      return id === call.id ? call : { ...call, id };
+    });
+    return { ...message, tool_calls };
   }
 
   private rememberNoNativeTools(model: ResolvedModel): void {

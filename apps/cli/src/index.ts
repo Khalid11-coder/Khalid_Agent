@@ -12,6 +12,15 @@ import { closeAgent, getAgent } from './context.js';
 import { InputCancelled } from './input.js';
 import { fail, out } from './ui.js';
 
+// `ka -p … | head` closes our stdout early: stop quietly instead of crashing on EPIPE.
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code !== 'EPIPE') throw err;
+    closeAgent();
+    process.exit(0);
+  });
+}
+
 const program = new Command()
   .name('ka')
   .description(`${APP_NAME} — a local AI agent that works with any OpenAI-compatible provider`)

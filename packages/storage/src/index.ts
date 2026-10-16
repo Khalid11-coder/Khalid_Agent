@@ -1,12 +1,12 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { openDatabase, type Db } from './db.js';
+import { openDatabase, type Db, type OpenOptions } from './db.js';
 import { ModelsRepo, ProvidersRepo } from './providers.js';
 import { MessagesRepo, ProjectsRepo, SessionsRepo, SettingsRepo } from './sessions.js';
 import { MemoriesRepo } from './memories.js';
 import { SnapshotsRepo } from './snapshots.js';
 
-export { openDatabase, type Db } from './db.js';
+export { openDatabase, type Db, type OpenOptions } from './db.js';
 export { SCHEMA_VERSION } from './migrations.js';
 export * from './providers.js';
 export * from './sessions.js';
@@ -32,8 +32,8 @@ export interface Store {
   close(): void;
 }
 
-export function openStore(file: string): Store {
-  const db = openDatabase(file);
+export function openStore(file: string, options: OpenOptions = {}): Store {
+  const db = openDatabase(file, options);
   return {
     db,
     providers: new ProvidersRepo(db),

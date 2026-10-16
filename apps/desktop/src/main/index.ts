@@ -1,0 +1,95 @@
+import { join } from 'node:path';
+import { BrowserWindow, app, shell } from 'electron';
+import { KhalidAgent } from '@khalid-agent/core';
+import { APP_NAME } from '@khalid-agent/shared';
+import type { ChatManager } from './chat-manager.js';
+import { registerIpc } from './ipc.js';
+
+const here = import.meta.dirname;
+const devUrl = process.env.ELECTRON_RENDERER_URL;
+
+/** better_sqlite3.node built for Electron (fetched by scripts/native.mjs). */
+const nativeBinding = join(
+  app.getAppPath(),
+  'native',
+  `better_sqlite3-electron-v${process.versions.modules}-${process.platform}-${process.arch}.node`,
+);
+
+let window: BrowserWindow | null = null;
+let agent: KhalidAgent | null = null;
+let chat: ChatManager | null = null;
+
+function createWindow(): void {
+  window = new BrowserWindow({
+    width: 1320,
+    height: 860,
+    minWidth: 920,
+    minHeight: 600,
+    title: APP_NAME,
+    backgroundColor: '#0d1017',
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: join(here, '../preload/index.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  });
+  window.once('ready-to-show', () => window?.show());
+
+  // Surface UI-side failures in the terminal / log file.
+  window.webContents.on('console-message', (...args: unknown[]) => {
+    // Electron passes either (event{level,message,…}) or the legacy (event, level, message, line, source).
+    const e = args[0] as { level?: string | number; message?: string; sourceId?: string; lineNumber?: number };
+    const level = e.level ?? args[1];
+    const message = e.message ?? args[2];
+    const source = e.sourceId ?? args[4];
+    const line = e.lineNumber ?? args[3];
+    if (level === 'error' || level === 'warning' || level === 2 || level === 3) console.error(`[renderer ${String(level)}] ${String(message)} (${String(source)}:${String(line)})`);
+  });
+  window.webContents.on('preload-error', (_event, path, error) => console.error(`[preload error] ${path}: ${error.message}`));
+  window.webContents.on('render-process-gone', (_event, details) => console.error(`[renderer gone] ${details.reason}`));
+  window.on('closed', () => (window = null));
+
+  // Links open in the user's browser; the app window never navigates away.
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  window.webContents.on('will-navigate', (event, url) => {
+    if (!devUrl || !url.startsWith(devUrl)) event.preventDefault();
+  });
+
+  if (devUrl) void window.loadURL(devUrl);
+  else void window.loadFile(join(here, '../renderer/index.html'));
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!window) return;
+    if (window.isMinimized()) window.restore();
+    window.focus();
+  });
+
+  void app.whenReady().then(() => {
+    agent = KhalidAgent.open({ nativeBinding });
+    chat = registerIpc(agent, () => window);
+    createWindow();
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+
+  app.on('will-quit', () => {
+    chat?.shutdown();
+    agent?.close();
+  });
+}

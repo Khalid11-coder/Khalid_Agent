@@ -5,10 +5,18 @@ import { migrate } from './migrations.js';
 
 export type Db = Database.Database;
 
+export interface OpenOptions {
+  /**
+   * Path to a better_sqlite3.node compiled for the current runtime. Electron needs its own build (different
+   * ABI from Node), so the desktop app ships one and passes it here; the CLI uses the default.
+   */
+  nativeBinding?: string;
+}
+
 /** Opens (or creates) the database and brings its schema up to date. Pass ':memory:' for tests. */
-export function openDatabase(file: string): Db {
+export function openDatabase(file: string, options: OpenOptions = {}): Db {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
-  const db = new Database(file);
+  const db = new Database(file, options.nativeBinding ? { nativeBinding: options.nativeBinding } : {});
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
