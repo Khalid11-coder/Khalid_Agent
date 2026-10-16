@@ -7,6 +7,8 @@ export {
   type ApprovalDecision,
   type ApprovalRequest,
   type PermissionMode,
+  type RewindResult,
+  type Turn,
   type SendOptions,
   type StartOptions,
   type TurnResult,
@@ -29,3 +31,20 @@ export {
   toXmlHistory,
   xmlToolInstructions,
 } from './xml-tools.js';
+export {
+  PROJECT_RULES_FILE,
+  PermissionPolicy,
+  RULE_ACTIONS,
+  parseRule,
+  readProjectRulesFile,
+  rulePath,
+  splitCommand,
+  suggestRules,
+  type Evaluation,
+  type ParsedRule,
+  type PermissionRules,
+  type RuleAction,
+  type RuleScope,
+  type RuleSet,
+} from './permissions.js';
+export { PermissionService, type EditableScope } from './permission-service.js';

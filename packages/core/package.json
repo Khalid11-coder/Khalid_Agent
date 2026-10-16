@@ -18,6 +18,10 @@
     "@khalid-agent/providers": "workspace:*",
     "@khalid-agent/shared": "workspace:*",
     "@khalid-agent/storage": "workspace:*",
-    "@khalid-agent/tools": "workspace:*"
+    "@khalid-agent/tools": "workspace:*",
+    "picomatch": "^4.0.3"
+  },
+  "devDependencies": {
+    "@types/picomatch": "^4.0.0"
   }
 }

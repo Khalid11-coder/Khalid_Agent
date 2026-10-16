@@ -56,6 +56,13 @@ importers:
       '@khalid-agent/tools':
         specifier: workspace:*
         version: link:../tools
+      picomatch:
+        specifier: ^4.0.3
+        version: 4.0.7
+    devDependencies:
+      '@types/picomatch':
+        specifier: ^4.0.0
+        version: 4.0.3
 
   packages/providers:
     dependencies:

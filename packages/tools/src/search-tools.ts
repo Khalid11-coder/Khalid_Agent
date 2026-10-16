@@ -39,6 +39,7 @@ export const globTool = defineTool<{ pattern: string; path?: string }>({
   },
   risk: 'read',
   summary: (i) => (i.path ? `${i.pattern} in ${i.path}` : i.pattern),
+  subject: (i) => ({ kind: 'path', path: i.path ?? '.' }),
   async run(input, ctx) {
     const base = resolvePath(ctx, input.path ?? '.');
     if ((await isDirectory(base)) !== true) throw new ToolError(`Not a directory: ${input.path}`);
@@ -84,6 +85,7 @@ export const grepTool = defineTool<GrepInput>({
     required: ['pattern'],
   },
   risk: 'read',
+  subject: (i) => ({ kind: 'path', path: i.path ?? '.' }),
   summary: (i) => `/${i.pattern}/${i.path ? ` in ${i.path}` : ''}${i.glob ? ` (${i.glob})` : ''}`,
   async run(input, ctx) {
     let regex: RegExp;

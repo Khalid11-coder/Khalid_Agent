@@ -98,6 +98,18 @@ const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE messages ADD COLUMN meta_json TEXT;
   `,
+  // v3 — checkpoints: the original content of every file a turn changed, so the turn can be undone
+  `
+  CREATE TABLE file_snapshots (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    turn_seq   INTEGER NOT NULL,
+    path       TEXT NOT NULL,
+    existed    INTEGER NOT NULL,
+    content    BLOB,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (session_id, turn_seq, path)
+  );
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

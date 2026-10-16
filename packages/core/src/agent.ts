@@ -2,6 +2,7 @@ import { basename, join, resolve } from 'node:path';
 import type { Project } from '@khalid-agent/shared';
 import { LocalSecretCodec, defaultDataDir, openStore, type SecretCodec, type Store } from '@khalid-agent/storage';
 import { Conversation, type StartOptions } from './conversation.js';
+import { PermissionService } from './permission-service.js';
 import { ProviderService } from './provider-service.js';
 
 export interface KhalidAgentOptions {
@@ -20,6 +21,7 @@ export class KhalidAgent {
   readonly store: Store;
   readonly secrets: SecretCodec;
   readonly providers: ProviderService;
+  readonly permissions: PermissionService;
 
   private constructor(options: KhalidAgentOptions) {
     this.dataDir = options.dataDir ?? defaultDataDir();
@@ -27,6 +29,7 @@ export class KhalidAgent {
     this.store = openStore(this.dbFile);
     this.secrets = options.secrets ?? new LocalSecretCodec(join(this.dataDir, 'secret.key'));
     this.providers = new ProviderService(this.store, this.secrets, options.fetch);
+    this.permissions = new PermissionService(this.store);
   }
 
   static open(options: KhalidAgentOptions = {}): KhalidAgent {

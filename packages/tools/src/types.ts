@@ -17,7 +17,12 @@ export interface ToolContext {
   cwd: string;
   signal: AbortSignal;
   state: ToolState;
+  /** Called with the absolute path before a tool changes or creates a file (used for checkpoints). */
+  beforeWrite?: (absPath: string) => void | Promise<void>;
 }
+
+/** What permission rules match against: a file path, or a shell command. */
+export type PermissionSubject = { kind: 'path'; path: string } | { kind: 'command'; command: string };
 
 export interface ToolResult {
   /** Text returned to the model. */
@@ -40,6 +45,8 @@ export interface Tool<I = any> {
   risk: ToolRisk;
   /** One line describing a call, e.g. the command or the file path. */
   summary(input: I): string;
+  /** The path or command permission rules such as `edit_file(src/**)` match against. */
+  subject?(input: I): PermissionSubject | null;
   /** Computes what the call would do, for approval prompts. Throws if the call would fail. */
   preview?(input: I, ctx: ToolContext): Promise<ToolPreview>;
   run(input: I, ctx: ToolContext): Promise<ToolResult>;

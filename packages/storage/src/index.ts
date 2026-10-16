@@ -3,12 +3,14 @@ import { join } from 'node:path';
 import { openDatabase, type Db } from './db.js';
 import { ModelsRepo, ProvidersRepo } from './providers.js';
 import { MessagesRepo, ProjectsRepo, SessionsRepo, SettingsRepo } from './sessions.js';
+import { SnapshotsRepo } from './snapshots.js';
 
 export { openDatabase, type Db } from './db.js';
 export { SCHEMA_VERSION } from './migrations.js';
 export * from './providers.js';
 export * from './sessions.js';
 export * from './secrets.js';
+export * from './snapshots.js';
 
 /** `KHALID_AGENT_HOME`, or `~/.khalid_agent`. Holds the database and the local secret key. */
 export function defaultDataDir(): string {
@@ -23,6 +25,7 @@ export interface Store {
   sessions: SessionsRepo;
   messages: MessagesRepo;
   settings: SettingsRepo;
+  snapshots: SnapshotsRepo;
   close(): void;
 }
 
@@ -36,6 +39,7 @@ export function openStore(file: string): Store {
     sessions: new SessionsRepo(db),
     messages: new MessagesRepo(db),
     settings: new SettingsRepo(db),
+    snapshots: new SnapshotsRepo(db),
     close: () => db.close(),
   };
 }

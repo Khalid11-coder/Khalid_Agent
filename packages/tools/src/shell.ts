@@ -146,6 +146,7 @@ export const runCommandTool = defineTool<{ command: string; timeout_ms?: number 
   },
   risk: 'execute',
   summary: (i) => i.command,
+  subject: (i) => ({ kind: 'command', command: i.command }),
   async run(input, ctx) {
     if (!input.command.trim()) throw new ToolError('command is empty');
     const timeoutMs = Math.min(Math.max(1000, input.timeout_ms ?? DEFAULT_TIMEOUT_MS), MAX_TIMEOUT_MS);

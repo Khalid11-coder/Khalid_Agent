@@ -34,6 +34,7 @@ async function readText(abs: string): Promise<string> {
 }
 
 async function writeAndTrack(ctx: ToolContext, abs: string, content: string): Promise<void> {
+  await ctx.beforeWrite?.(abs);
   await mkdir(dirname(abs), { recursive: true });
   await writeFile(abs, content, 'utf8');
   ctx.state.readFiles.set(abs, (await stat(abs)).mtimeMs);
@@ -55,6 +56,7 @@ export const readFileTool = defineTool<{ path: string; offset?: number; limit?: 
   },
   risk: 'read',
   summary: (i) => i.path + (i.offset ? `:${i.offset}` : ''),
+  subject: (i) => ({ kind: 'path', path: i.path }),
   async run(input, ctx) {
     const abs = resolvePath(ctx, input.path);
     const st = await statOrNull(abs);
@@ -103,6 +105,7 @@ export const writeFileTool = defineTool<{ path: string; content: string }>({
   },
   risk: 'write',
   summary: (i) => i.path,
+  subject: (i) => ({ kind: 'path', path: i.path }),
   async preview(input, ctx) {
     const abs = resolvePath(ctx, input.path);
     assertWritable(ctx, abs);
@@ -120,7 +123,7 @@ export const writeFileTool = defineTool<{ path: string; content: string }>({
     await writeAndTrack(ctx, abs, input.content);
     const lines = input.content.split('\n').length;
     return {
-      output: existed ? `Updated ${displayPath(ctx, abs)} (+${added} −${removed} lines)` : `Created ${displayPath(ctx, abs)} (${lines} lines)`,
+      output: existed ? `Updated ${displayPath(ctx, abs)} (+${added} −${removed} lines)` : `Created ${displayPath(ctx, abs)} (${lines} line${lines === 1 ? '' : 's'})`,
       meta: { diff, added, removed, created: !existed },
     };
   },
@@ -170,6 +173,7 @@ export const editFileTool = defineTool<EditInput>({
   },
   risk: 'write',
   summary: (i) => i.path,
+  subject: (i) => ({ kind: 'path', path: i.path }),
   async preview(input, ctx) {
     const abs = resolvePath(ctx, input.path);
     assertWritable(ctx, abs);
@@ -205,6 +209,7 @@ export const listDirTool = defineTool<{ path?: string }>({
   },
   risk: 'read',
   summary: (i) => i.path ?? '.',
+  subject: (i) => ({ kind: 'path', path: i.path ?? '.' }),
   async run(input, ctx) {
     const abs = resolvePath(ctx, input.path ?? '.');
     let entries;

@@ -323,6 +323,11 @@ export class MessagesRepo {
     this.db.prepare('DELETE FROM messages WHERE id = ?').run(id);
   }
 
+  /** Deletes the message with this seq and everything after it. Returns how many were removed. */
+  deleteFrom(sessionId: string, seq: number): number {
+    return this.db.prepare('DELETE FROM messages WHERE session_id = ? AND seq >= ?').run(sessionId, seq).changes;
+  }
+
   /** Full-text search across every session. Each whitespace-separated term must match. */
   search(query: string, limit = 20): SearchHit[] {
     const match = query

@@ -23,7 +23,10 @@ import {
   type ToolRisk,
   type ToolState,
 } from '@khalid-agent/tools';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import type { KhalidAgent } from './agent.js';
+import { PermissionPolicy, suggestRules, type PermissionRules } from './permissions.js';
 import type { ResolvedModel } from './provider-service.js';
 import { buildSystemPrompt, makeTitle } from './prompt.js';
 import { ToolCallTextFilter, extractXmlToolCalls, repairToolHistory, toXmlHistory, xmlToolInstructions } from './xml-tools.js';
@@ -45,11 +48,34 @@ export interface ApprovalRequest {
   summary: string;
   /** Unified diff for file changes. */
   diff?: string;
+  /** The ask rule that forced this prompt, if any. */
+  rule?: string;
+  /** Rules that would allow calls like this one, offered as "always allow". */
+  suggestedRules: string[];
   /** Aborts when the user stops the turn; approvers should give up waiting then. */
   signal: AbortSignal;
 }
 
-export type ApprovalDecision = { allow: true } | { allow: false; feedback?: string };
+export type ApprovalDecision =
+  /** remember: also add the suggested rules for the rest of the session, or permanently for the project. */
+  | { allow: true; remember?: 'session' | 'project' }
+  | { allow: false; feedback?: string };
+
+export interface Turn {
+  /** Seq of the user message that started the turn. */
+  seq: number;
+  prompt: string;
+  createdAt: number;
+  /** Files the turn changed (absolute paths). */
+  files: string[];
+}
+
+export interface RewindResult {
+  prompt: string;
+  restored: string[];
+  deleted: string[];
+  removedMessages: number;
+}
 
 export type AgentEvent =
   | StreamEvent
@@ -140,6 +166,8 @@ interface ToolOutcome {
  */
 export class Conversation {
   readonly toolState: ToolState = createToolState();
+  /** Rules the user granted for this session only ("always allow" in an approval prompt). */
+  readonly sessionRules: Required<PermissionRules> = { allow: [], ask: [], deny: [] };
 
   private constructor(
     private readonly agent: KhalidAgent,
@@ -343,7 +371,7 @@ export class Conversation {
         toolCalls++;
         const outcome: ToolOutcome = signal.aborted
           ? { toolName: call.function.name, summary: '', result: { output: 'Cancelled by the user.', isError: true } }
-          : await this.runTool(call, tools, mode, options.approve, signal, emit);
+          : await this.runTool(call, tools, mode, options.approve, signal, emit, userMessage.seq);
         store.messages.append(
           this.id,
           { role: 'tool', tool_call_id: call.id, content: outcome.result.output },
@@ -376,6 +404,7 @@ export class Conversation {
     approve: SendOptions['approve'],
     signal: AbortSignal,
     emit: (event: AgentEvent) => void,
+    turnSeq: number,
   ): Promise<ToolOutcome> {
     const toolName = call.function.name;
     const started = Date.now();
@@ -411,12 +440,28 @@ export class Conversation {
     }
     announce();
 
-    const ctx: ToolContext = { root: this.cwd, cwd: this.cwd, signal, state: this.toolState };
+    const ctx: ToolContext = {
+      root: this.cwd,
+      cwd: this.cwd,
+      signal,
+      state: this.toolState,
+      beforeWrite: (abs) => this.snapshot(turnSeq, abs),
+    };
+    const evaluation = this.policy().evaluate(tool, input);
+    if (evaluation.action === 'deny') {
+      return finish({
+        output: `Blocked by the permission rule "${evaluation.rule}" (${evaluation.scope}). Do not retry this; tell the user if you need it.`,
+        isError: true,
+        meta: { blocked: evaluation.rule },
+      });
+    }
+    const needsApproval = evaluation.action === 'ask' || (evaluation.action === 'default' && tool.risk !== 'read' && mode === 'ask');
     try {
-      if (tool.risk !== 'read' && mode === 'ask') {
+      if (needsApproval) {
         const preview = tool.preview ? await tool.preview(input, ctx) : {};
+        const suggestedRules = suggestRules(tool, input, this.cwd);
         const decision: ApprovalDecision = approve
-          ? await approve({ toolName, risk: tool.risk, call, input, summary, diff: preview.diff, signal })
+          ? await approve({ toolName, risk: tool.risk, call, input, summary, diff: preview.diff, rule: evaluation.rule, suggestedRules, signal })
           : { allow: false, feedback: 'No one is available to approve this action.' };
         if (signal.aborted) return finish({ output: 'Cancelled by the user.', isError: true });
         if (!decision.allow) {
@@ -424,12 +469,104 @@ export class Conversation {
           const feedback = decision.feedback ? ` Their feedback: ${decision.feedback}` : ' Ask how to proceed, or take another approach.';
           return finish({ output: `The user denied this ${what}.${feedback}`, isError: true, meta: { denied: true } });
         }
+        if (decision.remember && suggestedRules.length) this.rememberRules(suggestedRules, decision.remember);
       }
       return finish(await tool.run(input, ctx));
     } catch (err) {
       const message = err instanceof ToolError ? err.message : `Tool failed: ${err instanceof Error ? err.message : String(err)}`;
       return finish({ output: message, isError: true });
     }
+  }
+
+  private project() {
+    return this.current.projectId ? this.agent.store.projects.get(this.current.projectId) : null;
+  }
+
+  /** The rules in force right now: session, project, `.khalid/settings.json` and global. */
+  policy(): PermissionPolicy {
+    const { sets } = this.agent.permissions.sets(this.project(), this.sessionRules);
+    return new PermissionPolicy(sets, this.cwd);
+  }
+
+  /** Problems with the rules (unreadable settings file, malformed rules), for the UI to show. */
+  permissionWarnings(): string[] {
+    const { sets, errors } = this.agent.permissions.sets(this.project(), this.sessionRules);
+    const invalid = new PermissionPolicy(sets, this.cwd).invalid.map((i) => `${i.scope}: ${i.error}`);
+    return [...errors, ...invalid];
+  }
+
+  rememberRules(rules: string[], scope: 'session' | 'project'): void {
+    const project = this.project();
+    for (const rule of rules) {
+      if (scope === 'project' && project) this.agent.permissions.add('project', 'allow', rule, project.id);
+      else if (!this.sessionRules.allow.includes(rule)) this.sessionRules.allow.push(rule);
+    }
+  }
+
+  /** Saves a file's current state the first time a turn is about to change it. */
+  private async snapshot(turnSeq: number, abs: string): Promise<void> {
+    const { snapshots } = this.agent.store;
+    if (snapshots.has(this.id, turnSeq, abs)) return;
+    let content: Buffer | null = null;
+    try {
+      if ((await stat(abs)).isFile()) content = await readFile(abs);
+    } catch {
+      // does not exist yet: the turn creates it
+    }
+    snapshots.save(this.id, turnSeq, abs, content !== null, content);
+  }
+
+  /** The user turns of this session, oldest first, with the files each one changed. */
+  turns(): Turn[] {
+    const files = this.agent.store.snapshots.pathsByTurn(this.id);
+    return this.history()
+      .filter((m) => m.message.role === 'user')
+      .map((m) => ({
+        seq: m.seq,
+        prompt: typeof m.message.content === 'string' ? m.message.content : '',
+        createdAt: m.createdAt,
+        files: files.get(m.seq) ?? [],
+      }));
+  }
+
+  /**
+   * Undoes everything from turn `seq` on: restores the files those turns changed to their state before
+   * the turn (deleting files they created), and/or removes the turns from the conversation.
+   * Changes made by shell commands are not tracked.
+   */
+  async rewind(seq: number, options: { files?: boolean; conversation?: boolean } = {}): Promise<RewindResult> {
+    const { files = true, conversation = true } = options;
+    const turn = this.turns().find((t) => t.seq === seq);
+    if (!turn) throw new Error(`No user message #${seq} in this session`);
+    const { snapshots, messages } = this.agent.store;
+    const restored: string[] = [];
+    const deleted: string[] = [];
+
+    if (files) {
+      // The oldest snapshot of each path is its state before the first of the undone turns.
+      const original = new Map<string, { existed: boolean; content: Buffer | null }>();
+      for (const s of snapshots.listFrom(this.id, seq)) if (!original.has(s.path)) original.set(s.path, s);
+      for (const [path, s] of original) {
+        if (s.existed && s.content) {
+          await mkdir(dirname(path), { recursive: true });
+          await writeFile(path, s.content);
+          restored.push(path);
+        } else {
+          await rm(path, { force: true });
+          deleted.push(path);
+        }
+        this.toolState.readFiles.delete(path); // the agent must re-read before editing again
+      }
+    }
+    let removedMessages = 0;
+    if (conversation) {
+      removedMessages = messages.deleteFrom(this.id, seq);
+      this.toolState.todos = this.restoreTodos();
+      this.current = this.agent.store.sessions.get(this.id) ?? this.current;
+    }
+    // Snapshots of undone turns are spent either way: their files were restored, or their turns are gone.
+    snapshots.deleteFrom(this.id, seq);
+    return { prompt: turn.prompt, restored, deleted, removedMessages };
   }
 
   private rememberNoNativeTools(model: ResolvedModel): void {

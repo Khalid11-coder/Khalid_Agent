@@ -43,7 +43,7 @@ To use `ka` from anywhere: `cd apps/cli && pnpm link --global`.
 | `ka sessions` · `show` · `export` · `search` · `remove` · `stats` | browse saved sessions |
 | `ka info` | where data lives |
 
-Inside the chat: `/mode`, `/model`, `/models`, `/tools`, `/todos`, `/new`, `/sessions`, `/resume`, `/fork`, `/system`, `/cost`, `/history`, `/help`.
+Inside the chat: `/mode`, `/undo`, `/rewind`, `/permissions`, `/model`, `/models`, `/tools`, `/todos`, `/new`, `/sessions`, `/resume`, `/fork`, `/system`, `/cost`, `/history`, `/help`.
 
 ## الوكيل والأدوات · Agent & tools
 
@@ -63,6 +63,35 @@ The agent works in the current folder (the project) with these tools:
 - `plan`: only read-only tools are offered, and the model proposes a plan. This is the default for `ka -p`.
 
 `--no-tools` turns the agent into a plain chat.
+
+## الصلاحيات · Permission rules
+
+Rules decide per call before the mode does. The order is **deny > ask > allow > mode default**. A `deny` or `ask` rule applies in every mode, including `auto`.
+
+```bash
+ka permissions add allow "run_command(npm test*)"      # this project
+ka permissions add ask   "run_command(git push*)"
+ka permissions add deny  "read(**/.env*)" --global     # every project
+ka permissions                                         # list everything in force
+```
+
+| Rule | Matches |
+|---|---|
+| `run_command(npm test*)` | commands; `*` matches anything |
+| `edit_file(src/**)` | a tool on paths (globs relative to the project root) |
+| `write(docs/**)` · `read(...)` · `execute` | groups: write = edit/write_file, execute = run_command |
+| `*` | every tool |
+
+A command chain such as `npm test && rm -rf x` is allowed only if **every** part matches an allow rule, and `$(…)` and backticks are never auto-allowed. In an approval prompt, **a** allows similar calls for the session and **p** allows them in this project; the prompt shows the exact rule it will add. Teams can commit shared rules in `.khalid/settings.json`: `{ "permissions": { "allow": [], "ask": [], "deny": [] } }`.
+
+## التراجع · Checkpoints & undo
+
+Before a turn first changes a file, its original content is saved in the database. Created files are recorded too.
+
+- `/undo` undoes the last turn: it restores the files and removes the turn from the conversation. It prints your message so you can send it again.
+- `/rewind [n]` goes back to before turn *n*. You choose files only, conversation only, or both.
+
+Changes made by shell commands (`run_command`) are not tracked. Use git for those.
 
 **Models without native tool calling** still work. If a model rejects the `tools` field, or is marked with `ka models add … --no-tools` or the provider option `toolMode: "xml"`, tools are described in the system prompt and the model answers with `<tool_call>{…}</tool_call>` blocks. History is always stored in the native form, so you can switch models mid-session.
 
@@ -109,7 +138,7 @@ pnpm test         # vitest (uses the mock server; no network needed)
 - [x] **Phase 0** — monorepo, shared types, SQLite storage
 - [x] **Phase 1** — unlimited OpenAI-compatible providers, streaming, model discovery, persisted sessions, CLI
 - [x] **Phase 2** — agent loop + tools (read/write/edit files, search, shell, todos), ask/auto/plan modes, XML tool-call fallback
-- [ ] **Phase 3** — permission rules (allow/deny patterns, per-command), checkpoints & undo
+- [x] **Phase 3** — permission rules (allow/ask/deny, per command and path, session/project/shared/global), checkpoints, `/undo` and `/rewind`
 - [ ] **Phase 4** — project memory, session fork/branch UI, LLM-generated titles
 - [ ] **Phase 5** — desktop app (Electron + React, Arabic RTL, diff viewer, terminal)
 - [ ] **Phase 6** — context compaction, MCP client, sub-agents, skills, hooks

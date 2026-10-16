@@ -1,3 +1,4 @@
+import { isAbsolute, relative, sep } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
 import type { Command } from 'commander';
 import {
@@ -15,6 +16,7 @@ import { getAgent } from '../context.js';
 import { isInteractive, pickModel } from '../input.js';
 import { TurnRenderer, colorDiff, formatTodos } from '../render.js';
 import { c, fail, formatCost, formatDuration, formatTokens, info, out, shortId, success, truncate, warn, write } from '../ui.js';
+import { printPermissions } from './permissions.js';
 import { printSessionList, printTranscript } from './sessions.js';
 
 export interface ChatFlags {
@@ -151,6 +153,9 @@ ${c.bold('Commands')}
   /default [ref]         show or set the default model for new sessions
   /tools                 list the tools the agent can use
   /todos                 show the agent's task list
+  /undo                  undo the last turn (file changes and conversation)
+  /rewind [n]            go back to before turn n: files, conversation, or both
+  /permissions           rules that allow, ask or deny tool calls
   /new                   start a new session
   /sessions              recent sessions in this project
   /resume <id>           switch to a saved session
@@ -169,8 +174,6 @@ class ChatRepl {
   private readonly reader: LineReader;
   private streaming: AbortController | null = null;
   private renderer: TurnRenderer | null = null;
-  /** Tools the user chose to always allow for the rest of this run. */
-  private readonly alwaysAllow = new Set<string>();
 
   constructor(
     private readonly agent: KhalidAgent,
@@ -217,7 +220,8 @@ class ChatRepl {
     const tools = this.tools.length ? `mode ${c.bold(this.mode)} ${c.dim(`(${MODE_HELP[this.mode]})`)}` : c.dim('tools off');
     out(`${c.bold(c.cyan(APP_NAME))} ${c.dim(`v${APP_VERSION}`)}  ${c.dim('·')}  ${model}  ${c.dim('·')}  ${tools}`);
     out(c.dim(`${this.convo.cwd}  ·  session ${shortId(this.convo.id)}${resumed ? ' (resumed)' : ''}`));
-    out(c.dim('/help for commands · Ctrl+C stops a reply · Ctrl+C on an empty line exits'));
+    out(c.dim('/help for commands · /undo reverts the last turn · Ctrl+C stops a reply · Ctrl+C on an empty line exits'));
+    for (const w of this.convo.permissionWarnings()) warn(`Permission rules: ${w}`);
     out();
     if (resumed) printTranscript(this.convo.history(), 6);
   }
@@ -239,27 +243,91 @@ class ChatRepl {
   }
 
   private approve = async (req: ApprovalRequest): Promise<ApprovalDecision> => {
-    if (this.alwaysAllow.has(req.toolName)) return { allow: true };
     if (req.diff) {
       out(colorDiff(req.diff));
       this.renderer?.diffShown.add(req.call.id);
     }
-    const what = req.risk === 'execute' ? `run ${c.bold(req.summary)}` : `${req.toolName === 'write_file' ? 'write' : 'edit'} ${c.bold(req.summary)}`;
-    const choices = c.dim(`[y]es · [a]lways allow ${req.toolName} · [n]o · or type feedback`);
+    const verb = req.risk === 'execute' ? 'run' : req.risk === 'read' ? `use ${req.toolName} on` : req.toolName === 'write_file' ? 'write' : 'edit';
+    const canRemember = req.suggestedRules.length > 0;
+    const choices = canRemember ? '[y]es · [a]lways this session · [p]roject: always · [n]o · or type feedback' : '[y]es · [n]o · or type feedback';
+    if (req.rule) out(c.dim(`  (asking because of rule ${req.rule})`));
+    if (canRemember) out(c.dim(`  "always" adds: ${req.suggestedRules.join(', ')}`));
     for (;;) {
-      const answer = await this.reader.read(`${c.yellow('?')} Allow ${what}? ${choices}\n  ${c.yellow('›')} `, req.signal, true);
+      const answer = await this.reader.read(`${c.yellow('?')} Allow ${verb} ${c.bold(req.summary)}? ${c.dim(choices)}\n  ${c.yellow('›')} `, req.signal, true);
       if (answer === null) return { allow: false };
       const a = answer.trim();
       const lower = a.toLowerCase();
       if (lower === 'y' || lower === 'yes') return { allow: true };
-      if (lower === 'a' || lower === 'always') {
-        this.alwaysAllow.add(req.toolName);
-        return { allow: true };
-      }
+      if (canRemember && (lower === 'a' || lower === 'always')) return { allow: true, remember: 'session' };
+      if (canRemember && (lower === 'p' || lower === 'project')) return { allow: true, remember: 'project' };
       if (lower === 'n' || lower === 'no') return { allow: false };
       if (a) return { allow: false, feedback: a };
     }
   };
+
+  /** Asks a yes/no question on the shared reader (default: no). */
+  private async confirm(question: string): Promise<boolean> {
+    const answer = await this.reader.read(`${c.yellow('?')} ${question} ${c.dim('[y/N]')} `, undefined, true);
+    return ['y', 'yes'].includes(answer?.trim().toLowerCase() ?? '');
+  }
+
+  private rel(path: string): string {
+    const r = relative(this.convo.cwd, path);
+    return r && !r.startsWith('..') && !isAbsolute(r) ? r.split(sep).join('/') : path;
+  }
+
+  /** Rewinds to before turn `seq` after showing what will change. */
+  private async rewindTo(seq: number, files: boolean, conversation: boolean): Promise<void> {
+    const turns = this.convo.turns();
+    const index = turns.findIndex((t) => t.seq === seq);
+    const undone = turns.slice(index);
+    const paths = [...new Set(undone.flatMap((t) => t.files))];
+    out(`${c.bold('Rewind to before:')} ${c.cyan('›')} ${truncate(turns[index]!.prompt.replace(/\s+/g, ' '), 100)}`);
+    if (conversation) out(c.dim(`  removes ${undone.length} turn${undone.length === 1 ? '' : 's'} from the conversation`));
+    if (files && paths.length) {
+      out(c.dim(`  restores ${paths.length} file${paths.length === 1 ? '' : 's'} to their earlier state (overwriting current content):`));
+      for (const p of paths) out(c.dim(`    ${this.rel(p)}`));
+    } else if (files) out(c.dim('  no file changes to restore'));
+    out(c.dim('  Note: changes made by shell commands are not tracked.'));
+    if (!(await this.confirm('Go ahead?'))) return;
+
+    const result = await this.convo.rewind(seq, { files, conversation });
+    success(
+      [
+        conversation ? `removed ${result.removedMessages} messages` : '',
+        result.restored.length ? `restored ${plural(result.restored.length, 'file')}` : '',
+        result.deleted.length ? `deleted ${plural(result.deleted.length, 'created file')}` : '',
+      ]
+        .filter(Boolean)
+        .join(', ') || 'Nothing to change',
+    );
+    if (conversation) out(c.dim(`  Your message was: ${truncate(result.prompt.replace(/\s+/g, ' '), 300)}`));
+  }
+
+  private async rewindPicker(arg: string): Promise<void> {
+    const turns = this.convo.turns();
+    if (turns.length === 0) return out('Nothing to rewind.');
+    let index: number;
+    if (arg) index = Number(arg) - 1;
+    else {
+      turns.forEach((t, i) => {
+        const files = t.files.length ? c.yellow(` (${t.files.length} file${t.files.length === 1 ? '' : 's'})`) : '';
+        out(`  ${c.cyan(String(i + 1).padStart(2))}. ${truncate(t.prompt.replace(/\s+/g, ' '), 80)}${files}`);
+      });
+      const answer = await this.reader.read(`${c.yellow('?')} Rewind to before which turn? ${c.dim('(number, empty to cancel)')} `, undefined, true);
+      if (!answer?.trim()) return;
+      index = Number(answer) - 1;
+    }
+    if (!Number.isInteger(index) || !turns[index]) return warn(`Pick a number between 1 and ${turns.length}`);
+    const what = await this.reader.read(
+      `${c.yellow('?')} Undo ${c.dim('[b]oth files and conversation · [f]iles only · [c]onversation only')} `,
+      undefined,
+      true,
+    );
+    const choice = (what?.trim().toLowerCase() || 'b')[0];
+    if (choice !== 'b' && choice !== 'f' && choice !== 'c') return warn('Cancelled');
+    await this.rewindTo(turns[index]!.seq, choice !== 'c', choice !== 'f');
+  }
 
   async turn(text: string): Promise<void> {
     const renderer = new TurnRenderer();
@@ -313,6 +381,19 @@ class ChatRepl {
           if (this.tools.length === 0) out('Tools are off (started with --no-tools).');
           for (const t of this.tools) out(`  ${c.bold(t.name.padEnd(12))} ${c.dim(t.risk.padEnd(8))} ${truncate(t.description, 90)}`);
           if (this.tools.length) info(`\n  Shell: ${detectShell().label} · tool calling: ${this.convo.toolMode()}`);
+          break;
+        case 'undo': {
+          const last = this.convo.turns().at(-1);
+          if (!last) out('Nothing to undo.');
+          else await this.rewindTo(last.seq, true, true);
+          break;
+        }
+        case 'rewind':
+          await this.rewindPicker(arg);
+          break;
+        case 'permissions':
+        case 'perms':
+          printPermissions(this.convo.cwd, this.convo.sessionRules);
           break;
         case 'todos':
           out(formatTodos(this.convo.todos));
@@ -384,6 +465,8 @@ class ChatRepl {
     }
   }
 }
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
