@@ -15,6 +15,7 @@ export {
 } from './conversation.js';
 export {
   DEFAULT_MODEL_KEY,
+  TITLE_MODEL_KEY,
   ProviderService,
   formatModelRef,
   type NewProvider,
@@ -48,3 +49,6 @@ export {
   type RuleSet,
 } from './permissions.js';
 export { PermissionService, type EditableScope } from './permission-service.js';
+export { MAX_MEMORY_CHARS, cleanMemory, looksLikeSecret, memoryLabel, memoryPromptSection, memoryTools, parseMemoryId } from './memory.js';
+export { TITLE_INSTRUCTIONS, cleanTitle, titlePrompt } from './titles.js';
+export { sessionTree, type SessionNode } from './branches.js';

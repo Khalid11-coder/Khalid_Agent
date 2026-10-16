@@ -4,6 +4,7 @@ import { OpenAICompatibleClient, normalizeBaseUrl, type ConnectionTest } from '@
 import { envRef, type SecretCodec, type Store } from '@khalid-agent/storage';
 
 export const DEFAULT_MODEL_KEY = 'default_model';
+export const TITLE_MODEL_KEY = 'title_model';
 
 export interface NewProvider {
   name: string;
@@ -98,8 +99,9 @@ export class ProviderService {
   remove(nameOrId: string): void {
     const provider = this.get(nameOrId);
     this.store.providers.delete(provider.id);
-    const def = this.defaultModelRef();
-    if (def?.startsWith(`${provider.name}/`)) this.store.settings.delete(DEFAULT_MODEL_KEY);
+    for (const key of [DEFAULT_MODEL_KEY, TITLE_MODEL_KEY]) {
+      if (this.store.settings.get<string>(key)?.startsWith(`${provider.name}/`)) this.store.settings.delete(key);
+    }
   }
 
   client(provider: ProviderConfig): OpenAICompatibleClient {
@@ -178,6 +180,17 @@ export class ProviderService {
     return this.store.settings.get<string>(DEFAULT_MODEL_KEY) ?? null;
   }
 
+  /** Model used for session titles: a ref, 'off' (no LLM titles), or null (each session's own model). */
+  titleModelRef(): string | 'off' | null {
+    return this.store.settings.get<string>(TITLE_MODEL_KEY) ?? null;
+  }
+
+  setTitleModel(ref: string | 'off' | null): string | 'off' | null {
+    if (ref === null) this.store.settings.delete(TITLE_MODEL_KEY);
+    else this.store.settings.set(TITLE_MODEL_KEY, ref === 'off' ? 'off' : this.resolveModel(ref).ref);
+    return this.titleModelRef();
+  }
+
   setDefaultModel(ref: string): ResolvedModel {
     const resolved = this.resolveModel(ref);
     this.store.settings.set(DEFAULT_MODEL_KEY, resolved.ref);
@@ -224,8 +237,10 @@ export class ProviderService {
   }
 
   private renameDefaultModel(from: string, to: string): void {
-    const def = this.defaultModelRef();
-    if (def?.startsWith(`${from}/`)) this.store.settings.set(DEFAULT_MODEL_KEY, `${to}/${def.slice(from.length + 1)}`);
+    for (const key of [DEFAULT_MODEL_KEY, TITLE_MODEL_KEY]) {
+      const ref = this.store.settings.get<string>(key);
+      if (ref?.startsWith(`${from}/`)) this.store.settings.set(key, `${to}/${ref.slice(from.length + 1)}`);
+    }
   }
 }
 

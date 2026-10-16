@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import type { Command } from 'commander';
+import { sessionTree, type SessionNode } from '@khalid-agent/core';
 import { messageText, type Session, type StoredMessage } from '@khalid-agent/shared';
 import { getAgent } from '../context.js';
 import { confirm } from '../input.js';
@@ -18,7 +19,7 @@ export function printSessionList(projectPath: string | null, limit = 20): void {
     ['ID', 'TITLE', ...(projectPath ? [] : ['PROJECT']), 'MODEL', 'MSGS', 'COST', 'UPDATED'],
     sessions.map((s) => [
       c.cyan(shortId(s.id)),
-      truncate(s.title ?? '(untitled)', 48),
+      (s.parentSessionId ? c.dim('⑂ ') : '') + truncate(s.title ?? '(untitled)', 46),
       ...(projectPath ? [] : [s.projectId ? (projects.get(s.projectId) ?? '?') : '–']),
       s.model ?? '–',
       String(s.messageCount),
@@ -46,6 +47,20 @@ export function sessionToMarkdown(session: Session, messages: StoredMessage[]): 
     if (message.role === 'assistant') for (const call of message.tool_calls ?? []) lines.push(`> tool call: \`${call.function.name}(${call.function.arguments})\``, '');
   }
   return lines.join('\n');
+}
+
+/** Prints the session's family: its root and every fork/branch, marking `currentId`. */
+export function printSessionTree(sessionId: string, currentId = sessionId): void {
+  const walk = (node: SessionNode, prefix: string, last: boolean, isRoot: boolean) => {
+    const s = node.session;
+    const here = s.id === currentId ? c.green('  ← you are here') : '';
+    const from = node.branchedAfterTurn !== null ? c.dim(` · after turn ${node.branchedAfterTurn}`) : '';
+    const branch = isRoot ? '' : last ? '└─ ' : '├─ ';
+    out(`${prefix}${branch}${c.cyan(shortId(s.id))}  ${truncate(s.title ?? '(untitled)', 50)}${from}${c.dim(` · ${s.messageCount} msgs · ${timeAgo(s.updatedAt)}`)}${here}`);
+    const childPrefix = isRoot ? '' : prefix + (last ? '   ' : '│  ');
+    node.children.forEach((child, i) => walk(child, childPrefix, i === node.children.length - 1, false));
+  };
+  walk(sessionTree(getAgent().store, sessionId), '', true, true);
 }
 
 export function printTranscript(messages: StoredMessage[], max = Infinity): void {
@@ -123,6 +138,11 @@ export function registerSessionCommands(program: Command): void {
       agent.store.sessions.delete(session.id);
       success('Deleted');
     });
+
+  cmd
+    .command('tree <id>')
+    .description('show a session with all its forks and branches')
+    .action((id: string) => printSessionTree(getAgent().store.sessions.resolve(id).id));
 
   cmd
     .command('stats')

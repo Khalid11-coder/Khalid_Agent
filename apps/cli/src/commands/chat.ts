@@ -16,8 +16,9 @@ import { getAgent } from '../context.js';
 import { isInteractive, pickModel } from '../input.js';
 import { TurnRenderer, colorDiff, formatTodos } from '../render.js';
 import { c, fail, formatCost, formatDuration, formatTokens, info, out, shortId, success, truncate, warn, write } from '../ui.js';
+import { addMemory, forgetMemory, printMemories } from './memory.js';
 import { printPermissions } from './permissions.js';
-import { printSessionList, printTranscript } from './sessions.js';
+import { printSessionList, printSessionTree, printTranscript } from './sessions.js';
 
 export interface ChatFlags {
   model?: string;
@@ -159,7 +160,13 @@ ${c.bold('Commands')}
   /new                   start a new session
   /sessions              recent sessions in this project
   /resume <id>           switch to a saved session
-  /fork                  branch this session into a new one
+  /fork                  copy this whole session into a new one
+  /branch [n]            new branch from just before turn n (to try it differently)
+  /tree                  this session with its forks and branches
+  /title [text]          rename the session (no text: generate a title)
+  /memory                what the agent remembers in this project
+  /remember [-g] <text>  save a memory (-g: for every project)
+  /forget <id>           delete a memory (e.g. m3)
   /system [text]         show or set session instructions ("/system clear" removes them)
   /history               reprint this session
   /cost                  tokens and cost so far
@@ -238,6 +245,7 @@ class ChatRepl {
       }
       await this.turn(text);
     }
+    await this.convo.settle(3000);
     this.convo.close();
     this.rl.close();
   }
@@ -247,7 +255,13 @@ class ChatRepl {
       out(colorDiff(req.diff));
       this.renderer?.diffShown.add(req.call.id);
     }
-    const verb = req.risk === 'execute' ? 'run' : req.risk === 'read' ? `use ${req.toolName} on` : req.toolName === 'write_file' ? 'write' : 'edit';
+    const verb =
+      req.toolName === 'memory_save' ? 'remember'
+      : req.toolName === 'memory_forget' ? 'forget memory'
+      : req.risk === 'execute' ? 'run'
+      : req.risk === 'read' ? `use ${req.toolName} on`
+      : req.toolName === 'write_file' ? 'write'
+      : 'edit';
     const canRemember = req.suggestedRules.length > 0;
     const choices = canRemember ? '[y]es · [a]lways this session · [p]roject: always · [n]o · or type feedback' : '[y]es · [n]o · or type feedback';
     if (req.rule) out(c.dim(`  (asking because of rule ${req.rule})`));
@@ -302,6 +316,25 @@ class ChatRepl {
         .join(', ') || 'Nothing to change',
     );
     if (conversation) out(c.dim(`  Your message was: ${truncate(result.prompt.replace(/\s+/g, ' '), 300)}`));
+  }
+
+  private async branchPicker(arg: string): Promise<void> {
+    const turns = this.convo.turns();
+    if (turns.length === 0) return out('Nothing to branch from yet.');
+    let index: number;
+    if (arg) index = Number(arg) - 1;
+    else {
+      turns.forEach((t, i) => out(`  ${c.cyan(String(i + 1).padStart(2))}. ${truncate(t.prompt.replace(/\s+/g, ' '), 80)}`));
+      const answer = await this.reader.read(`${c.yellow('?')} Branch from just before which turn? ${c.dim('(number, empty to cancel)')} `, undefined, true);
+      if (!answer?.trim()) return;
+      index = Number(answer) - 1;
+    }
+    const turn = turns[index];
+    if (!Number.isInteger(index) || !turn) return warn(`Pick a number between 1 and ${turns.length}`);
+    const branch = this.convo.branch(turn.seq);
+    this.switchTo(branch);
+    success(`New branch ${shortId(branch.id)} — the conversation as it was before turn ${index + 1}. The original session is unchanged (/tree).`);
+    out(c.dim(`  That turn was: ${truncate(turn.prompt.replace(/\s+/g, ' '), 200)}`));
   }
 
   private async rewindPicker(arg: string): Promise<void> {
@@ -431,6 +464,38 @@ class ChatRepl {
           success(`Resumed ${shortId(this.convo.id)} — ${this.convo.session.title ?? '(untitled)'}`);
           printTranscript(this.convo.history(), 6);
           break;
+        case 'branch':
+          await this.branchPicker(arg);
+          break;
+        case 'tree':
+          printSessionTree(this.convo.id);
+          break;
+        case 'title':
+          if (arg) this.convo.setTitle(arg);
+          else {
+            info('  generating a title…');
+            if (!(await this.convo.generateTitle())) warn('No title generated (no messages yet, or titles are off: ka models title)');
+          }
+          out(`Title: ${c.bold(this.convo.session.title ?? '(untitled)')}`);
+          break;
+        case 'memory':
+        case 'memories':
+          printMemories(this.convo.memories());
+          break;
+        case 'remember': {
+          const global = /^(-g|--global)\s+/.test(arg);
+          const text = arg.replace(/^(-g|--global)\s+/, '');
+          if (!text) {
+            out('Usage: /remember [-g] <fact>');
+            break;
+          }
+          success(`Saved ${addMemory(this.convo.cwd, text, global)}${global ? ' (global)' : ''}`);
+          break;
+        }
+        case 'forget':
+          if (!arg) out('Usage: /forget <id>   (see /memory)');
+          else forgetMemory(this.convo.cwd, arg);
+          break;
         case 'fork': {
           const fork = this.convo.fork();
           this.switchTo(fork);
@@ -502,6 +567,7 @@ async function printOnce(convo: Conversation, prompt: string, mode: PermissionMo
     if (result.finishReason === 'aborted') process.exitCode = 130;
   } finally {
     process.off('SIGINT', onSigint);
+    await convo.settle(5000);
     convo.close();
   }
 }

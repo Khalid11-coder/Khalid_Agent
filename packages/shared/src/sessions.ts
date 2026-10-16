@@ -44,6 +44,19 @@ export interface StoredMessage {
   createdAt: number;
 }
 
+/** A durable fact the agent (or user) saved, injected into future sessions. */
+export interface Memory {
+  id: number;
+  /** null = global (every project). */
+  projectId: string | null;
+  content: string;
+  source: 'agent' | 'user';
+  /** Session it was saved in, if any. */
+  sessionId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export type TodoStatus = 'pending' | 'in_progress' | 'completed';
 
 export interface Todo {

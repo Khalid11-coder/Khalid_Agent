@@ -40,10 +40,12 @@ To use `ka` from anywhere: `cd apps/cli && pnpm link --global`.
 | `ka -m provider/model` | choose the model |
 | `ka provider add\|list\|update\|test\|remove\|presets` | manage providers |
 | `ka models [provider]` · `sync` · `default` · `add` · `enable\|disable` | manage models |
-| `ka sessions` · `show` · `export` · `search` · `remove` · `stats` | browse saved sessions |
+| `ka sessions` · `show` · `tree` · `export` · `search` · `remove` · `stats` | browse saved sessions |
+| `ka memory` · `add` · `edit` · `rm` | what the agent remembers |
+| `ka permissions` · `add` · `remove` | allow / ask / deny rules |
 | `ka info` | where data lives |
 
-Inside the chat: `/mode`, `/undo`, `/rewind`, `/permissions`, `/model`, `/models`, `/tools`, `/todos`, `/new`, `/sessions`, `/resume`, `/fork`, `/system`, `/cost`, `/history`, `/help`.
+Inside the chat: `/mode`, `/undo`, `/rewind`, `/permissions`, `/memory`, `/remember`, `/forget`, `/branch`, `/tree`, `/title`, `/model`, `/models`, `/tools`, `/todos`, `/new`, `/sessions`, `/resume`, `/fork`, `/system`, `/cost`, `/history`, `/help`.
 
 ## الوكيل والأدوات · Agent & tools
 
@@ -93,6 +95,20 @@ Before a turn first changes a file, its original content is saved in the databas
 
 Changes made by shell commands (`run_command`) are not tracked. Use git for those.
 
+## الذاكرة · Project memory
+
+Short, durable facts are added to the system prompt of every new session: preferences, conventions, build commands, decisions.
+
+- The agent saves them with `memory_save` and deletes them with `memory_forget`. Saving counts as a change, so in `ask` mode you approve each one; injected text can't plant itself into future sessions unseen. Anything that looks like a key, token or password is refused.
+- You manage them with `ka memory [add|edit|rm] [--global]`, or in the chat with `/memory`, `/remember [-g] <fact>` and `/forget m3`.
+- Project memories apply to one folder. Global ones (`-g`) apply everywhere.
+
+## الفروع والعناوين · Branches & titles
+
+- `/branch [n]` starts a new session from just before turn *n*, to try it differently. The original is untouched. `/fork` copies the whole session.
+- `/tree` (or `ka sessions tree <id>`) shows a session with all its forks and branches. Forks are marked ⑂ in `ka sessions`.
+- After the first turn, a short title is generated in the background, in the language of the conversation. `/title [text]` renames the session or generates a new title. `ka models title <ref|off|default>` picks a cheaper model for titles or turns them off.
+
 **Models without native tool calling** still work. If a model rejects the `tools` field, or is marked with `ka models add … --no-tools` or the provider option `toolMode: "xml"`, tools are described in the system prompt and the model answers with `<tool_call>{…}</tool_call>` blocks. History is always stored in the native form, so you can switch models mid-session.
 
 Model refs look like `<provider>/<model-id>`. Model ids can contain slashes themselves, e.g. `openrouter/deepseek/deepseek-chat`.
@@ -139,7 +155,7 @@ pnpm test         # vitest (uses the mock server; no network needed)
 - [x] **Phase 1** — unlimited OpenAI-compatible providers, streaming, model discovery, persisted sessions, CLI
 - [x] **Phase 2** — agent loop + tools (read/write/edit files, search, shell, todos), ask/auto/plan modes, XML tool-call fallback
 - [x] **Phase 3** — permission rules (allow/ask/deny, per command and path, session/project/shared/global), checkpoints, `/undo` and `/rewind`
-- [ ] **Phase 4** — project memory, session fork/branch UI, LLM-generated titles
+- [x] **Phase 4** — project & global memory (agent tools + `ka memory`), `/branch` and `/tree`, LLM-generated titles
 - [ ] **Phase 5** — desktop app (Electron + React, Arabic RTL, diff viewer, terminal)
 - [ ] **Phase 6** — context compaction, MCP client, sub-agents, skills, hooks
 - [ ] **Phase 7** — packaging, auto-update, docs

@@ -110,6 +110,20 @@ const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (session_id, turn_seq, path)
   );
   `,
+  // v4 — memory: durable facts per project (or global) injected into new sessions; fork lookups
+  `
+  CREATE TABLE memories (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+    content    TEXT NOT NULL,
+    source     TEXT NOT NULL DEFAULT 'agent',
+    session_id TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_memories_project ON memories(project_id);
+  CREATE INDEX idx_sessions_parent ON sessions(parent_session_id);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

@@ -68,6 +68,7 @@ describe('Conversation', () => {
     agent.providers.add({ name: 'mock', baseUrl: mock.url, apiKey: 'secret-key' });
     await agent.providers.syncModels('mock');
     agent.providers.setDefaultModel('mock/mock-chat');
+    agent.providers.setTitleModel('off'); // exact token/cost totals below; titles have their own tests
   });
 
   it('streams, persists messages, usage and cost, and titles the session', async () => {

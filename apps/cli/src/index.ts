@@ -3,6 +3,7 @@ import { Command } from 'commander';
 import { APP_NAME, APP_VERSION } from '@khalid-agent/shared';
 import { SCHEMA_VERSION } from '@khalid-agent/storage';
 import { addChatOptions, registerChatCommand, runChat, type ChatFlags } from './commands/chat.js';
+import { registerMemoryCommands } from './commands/memory.js';
 import { registerModelCommands } from './commands/models.js';
 import { registerPermissionCommands } from './commands/permissions.js';
 import { registerProviderCommands } from './commands/providers.js';
@@ -24,6 +25,7 @@ registerProviderCommands(program);
 registerModelCommands(program);
 registerSessionCommands(program);
 registerPermissionCommands(program);
+registerMemoryCommands(program);
 
 program
   .command('info')

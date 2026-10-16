@@ -133,6 +133,16 @@ export function registerModelCommands(program: Command): void {
       success(`Removed ${r.ref}`);
     });
 
+  cmd
+    .command('title [ref]')
+    .description('model for session titles: a ref, "off", or "default" (the model of each session)')
+    .action((ref?: string) => {
+      const providers = getAgent().providers;
+      if (ref) providers.setTitleModel(ref === 'default' ? null : ref === 'off' ? 'off' : ref);
+      const current = providers.titleModelRef();
+      out(`Title model: ${c.bold(current === null ? 'default (the session model)' : current === 'off' ? 'off (first message is used)' : current)}`);
+    });
+
   cmd.command('enable <ref>').description('show the model in lists and pickers').action((ref: string) => setEnabled(ref, true));
   cmd.command('disable <ref>').description('hide the model from lists and pickers').action((ref: string) => setEnabled(ref, false));
 }

@@ -81,7 +81,12 @@ export function startMockServer(options = {}) {
     /** @type {{ name: string, args: string }[]} */
     let calls = [];
 
-    if (model === 'mock-tools' && last?.role === 'tool') {
+    const isTitleRequest = messages[0]?.role === 'system' && textOf(messages[0]).includes('short title');
+    if (isTitleRequest) {
+      // Quoted with a trailing period, so callers must clean it up.
+      const words = userText.replace(/^User:\s*/, '').split('\n')[0].split(/\s+/).slice(0, 3).join(' ');
+      text = `"${words} chat."`;
+    } else if (model === 'mock-tools' && last?.role === 'tool') {
       text = `Done: ${short(textOf(last))}`;
     } else if (model === 'mock-tools' && hasTools) {
       calls = directives(userText);

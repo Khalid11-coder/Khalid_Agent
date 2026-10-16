@@ -32,6 +32,8 @@ export interface SystemPromptInput {
   planMode?: boolean;
   /** Shell commands run in, e.g. "Windows PowerShell 5.1". */
   shell?: string;
+  /** Pre-rendered memory section (see memoryPromptSection). */
+  memory?: string;
 }
 
 const AGENT_GUIDELINES = [
@@ -73,6 +75,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
   ];
   if (input.agentic) sections.push(AGENT_GUIDELINES);
   if (input.planMode) sections.push(PLAN_MODE);
+  if (input.memory) sections.push(input.memory);
 
   const instructions = readProjectInstructions(input.cwd);
   if (instructions) sections.push(`# Project instructions (from ${instructions.file})\n${instructions.content}`);

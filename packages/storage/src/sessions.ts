@@ -180,6 +180,17 @@ export class SessionsRepo {
     return rows.map((r) => ({ ...toSession(r), messageCount: r.message_count }));
   }
 
+  /** Sessions forked from `parentId`, oldest first. */
+  children(parentId: string): SessionSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
+         FROM sessions s WHERE s.parent_session_id = ? ORDER BY s.created_at`,
+      )
+      .all(parentId) as (SessionRow & { message_count: number })[];
+    return rows.map((r) => ({ ...toSession(r), messageCount: r.message_count }));
+  }
+
   latest(projectId: string | null): Session | null {
     const sql =
       projectId === null
@@ -210,7 +221,7 @@ export class SessionsRepo {
   }
 
   /** Copies the session (messages up to and including `uptoSeq`, or all) into a new child session. */
-  fork(id: string, uptoSeq?: number): Session {
+  fork(id: string, uptoSeq?: number, title?: string | null): Session {
     const parent = this.get(id);
     if (!parent) throw new Error(`Session ${id} not found`);
     return this.db.transaction(() => {
@@ -218,7 +229,7 @@ export class SessionsRepo {
         projectId: parent.projectId,
         model: parent.model,
         systemPrompt: parent.systemPrompt,
-        title: parent.title ? `${parent.title} (fork)` : null,
+        title: title !== undefined ? title : parent.title ? `${parent.title} (fork)` : null,
       });
       const lastSeq =
         uptoSeq ??

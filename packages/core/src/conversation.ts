@@ -26,7 +26,9 @@ import {
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { KhalidAgent } from './agent.js';
+import { memoryPromptSection, memoryTools } from './memory.js';
 import { PermissionPolicy, suggestRules, type PermissionRules } from './permissions.js';
+import { cleanTitle, titlePrompt } from './titles.js';
 import type { ResolvedModel } from './provider-service.js';
 import { buildSystemPrompt, makeTitle } from './prompt.js';
 import { ToolCallTextFilter, extractXmlToolCalls, repairToolHistory, toXmlHistory, xmlToolInstructions } from './xml-tools.js';
@@ -103,6 +105,10 @@ export interface SendOptions {
   /** Asked before write/execute tools in `ask` mode. Without it, such calls are denied. */
   approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>;
   maxSteps?: number;
+  /** Offer memory_save / memory_forget alongside the tools (default true when tools are given). */
+  memory?: boolean;
+  /** Generate an LLM title after the first turn (default true; off when the title model is "off"). */
+  autoTitle?: boolean;
 }
 
 export interface TurnResult {
@@ -169,12 +175,16 @@ export class Conversation {
   /** Rules the user granted for this session only ("always allow" in an approval prompt). */
   readonly sessionRules: Required<PermissionRules> = { allow: [], ask: [], deny: [] };
 
+  private readonly memTools: Tool[];
+  private pendingTitle: Promise<unknown> | null = null;
+
   private constructor(
     private readonly agent: KhalidAgent,
     private current: Session,
     readonly cwd: string,
   ) {
     this.toolState.todos = this.restoreTodos();
+    this.memTools = memoryTools({ store: agent.store, projectId: () => this.current.projectId, sessionId: () => this.current.id });
   }
 
   static start(agent: KhalidAgent, options: StartOptions): Conversation {
@@ -250,6 +260,7 @@ export class Conversation {
       agentic: tools.length > 0,
       planMode: options.planMode,
       shell: tools.length ? detectShell().label : undefined,
+      memory: memoryPromptSection(this.memories(), tools.some((t) => t.name === 'memory_save')),
     });
     if (tools.length && options.toolMode === 'xml') system += `\n\n${xmlToolInstructions(tools)}`;
 
@@ -259,8 +270,22 @@ export class Conversation {
     return [{ role: 'system', content: system }, ...history];
   }
 
-  fork(uptoSeq?: number): Conversation {
-    return new Conversation(this.agent, this.agent.store.sessions.fork(this.id, uptoSeq), this.cwd);
+  /** Memories visible in this session: its project's and the global ones. */
+  memories() {
+    return this.agent.store.memories.listFor(this.current.projectId);
+  }
+
+  /** Copies the session (all of it, or messages up to `uptoSeq`) into a new child session. */
+  fork(uptoSeq?: number, title?: string | null): Conversation {
+    return new Conversation(this.agent, this.agent.store.sessions.fork(this.id, uptoSeq, title), this.cwd);
+  }
+
+  /** A new branch with the conversation as it was just before turn `turnSeq`, to try that turn differently. */
+  branch(turnSeq: number): Conversation {
+    const turn = this.turns().find((t) => t.seq === turnSeq);
+    if (!turn) throw new Error(`No user message #${turnSeq} in this session`);
+    const title = this.current.title ? `${this.current.title} (branch)` : null;
+    return this.fork(turnSeq - 1, title);
   }
 
   /** Drops the session if it never got a message. Call when leaving it. */
@@ -273,7 +298,9 @@ export class Conversation {
     const model = this.model();
     const client = this.agent.providers.client(model.provider);
     const mode = options.mode ?? 'ask';
-    const tools = (options.tools ?? []).filter((t) => mode !== 'plan' || t.risk === 'read');
+    const offered = options.tools?.length && options.memory !== false ? [...options.tools, ...this.memTools] : (options.tools ?? []);
+    const tools = offered.filter((t) => mode !== 'plan' || t.risk === 'read');
+    const untitled = this.current.title === null;
     const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
     const signal = options.signal ?? new AbortController().signal;
     const emit = (event: AgentEvent) => options.onEvent?.(event);
@@ -385,6 +412,11 @@ export class Conversation {
     }
 
     this.current = store.sessions.get(this.id) ?? this.current;
+    if (untitled && produced && options.autoTitle !== false && this.current.title) {
+      const heuristic = this.current.title;
+      // In the background: the turn is already answered; the title arrives a moment later.
+      this.pendingTitle = this.generateTitle(heuristic).catch(() => null);
+    }
     return {
       message: final,
       steps,
@@ -476,6 +508,53 @@ export class Conversation {
       const message = err instanceof ToolError ? err.message : `Tool failed: ${err instanceof Error ? err.message : String(err)}`;
       return finish({ output: message, isError: true });
     }
+  }
+
+  /**
+   * Asks the title model for a short title and stores it. With `replacing`, the title is only replaced if
+   * it still equals that value (so a title the user set meanwhile is kept). Returns the new title, or null.
+   */
+  async generateTitle(replacing?: string): Promise<string | null> {
+    const { store, providers } = this.agent;
+    const titleRef = providers.titleModelRef();
+    if (titleRef === 'off') return null;
+    const history = this.history();
+    const firstUser = history.find((m) => m.message.role === 'user');
+    if (!firstUser) return null;
+    const firstAnswer = history.find((m) => m.message.role === 'assistant' && typeof m.message.content === 'string' && m.message.content);
+
+    let model: ResolvedModel;
+    try {
+      model = providers.resolveModel(titleRef ?? this.current.model);
+    } catch {
+      model = this.model();
+    }
+    const result = await providers.client(model.provider).complete(
+      {
+        model: model.modelId,
+        messages: titlePrompt(firstUser.message, firstAnswer?.message),
+        maxTokens: 200,
+        temperature: 0.2,
+      },
+      AbortSignal.timeout(30_000),
+    );
+    if (result.usage) store.sessions.addUsage(this.id, result.usage.promptTokens, result.usage.completionTokens, computeCost(result.usage, model));
+    const title = cleanTitle(typeof result.message.content === 'string' ? result.message.content : '');
+    const now = store.sessions.get(this.id);
+    if (!title || !now || (replacing !== undefined && now.title !== replacing)) return null;
+    this.current = store.sessions.update(this.id, { title });
+    return title;
+  }
+
+  setTitle(title: string): void {
+    this.current = this.agent.store.sessions.update(this.id, { title: title.trim() || null });
+  }
+
+  /** Waits (up to `timeoutMs`) for background work such as title generation. Call before exiting. */
+  async settle(timeoutMs = 5000): Promise<void> {
+    if (!this.pendingTitle) return;
+    await Promise.race([this.pendingTitle, new Promise((r) => setTimeout(r, timeoutMs).unref())]);
+    this.current = this.agent.store.sessions.get(this.id) ?? this.current;
   }
 
   private project() {
