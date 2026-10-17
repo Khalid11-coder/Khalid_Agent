@@ -5,15 +5,17 @@ import { APP_NAME } from '@khalid-agent/shared';
 import type { ChatManager } from './chat-manager.js';
 import { registerIpc } from './ipc.js';
 
-const here = import.meta.dirname;
+// The main process is bundled as CommonJS (see electron.vite.config.ts).
+const here = __dirname;
 const devUrl = process.env.ELECTRON_RENDERER_URL;
 
-/** better_sqlite3.node built for Electron (fetched by scripts/native.mjs). */
+/** better_sqlite3.node built for Electron: next to the app when installed, in ./native during development. */
 const nativeBinding = join(
-  app.getAppPath(),
+  app.isPackaged ? process.resourcesPath : app.getAppPath(),
   'native',
   `better_sqlite3-electron-v${process.versions.modules}-${process.platform}-${process.arch}.node`,
 );
+const icon = app.isPackaged ? join(process.resourcesPath, 'icon.png') : join(app.getAppPath(), 'build', 'icon.png');
 
 let window: BrowserWindow | null = null;
 let agent: KhalidAgent | null = null;
@@ -29,6 +31,7 @@ function createWindow(): void {
     backgroundColor: '#0d1017',
     autoHideMenuBar: true,
     show: false,
+    icon,
     webPreferences: {
       preload: join(here, '../preload/index.cjs'),
       contextIsolation: true,
@@ -77,7 +80,7 @@ if (!app.requestSingleInstanceLock()) {
 
   void app.whenReady().then(() => {
     agent = KhalidAgent.open({ nativeBinding });
-    chat = registerIpc(agent, () => window);
+    chat = registerIpc(agent, () => window, nativeBinding);
     createWindow();
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();

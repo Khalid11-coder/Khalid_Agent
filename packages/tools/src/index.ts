@@ -9,7 +9,7 @@ export { validateArgs } from './validate.js';
 export { unifiedDiff, type DiffSummary } from './diff.js';
 export { isInside, displayPath } from './paths.js';
 export { walkFiles } from './walk.js';
-export { detectShell, runCommand, type CommandResult, type ShellInfo, type ShellKind } from './shell.js';
+export { detectShell, runCommand, type CommandResult, type RunCommandOptions, type ShellInfo, type ShellKind } from './shell.js';
 export { editFileTool, globTool, grepTool, listDirTool, readFileTool, runCommandTool, todoWriteTool, writeFileTool };
 
 /** Every built-in tool, in the order they are offered to the model. */

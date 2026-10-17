@@ -19,7 +19,9 @@
     "@khalid-agent/shared": "workspace:*",
     "@khalid-agent/storage": "workspace:*",
     "@khalid-agent/tools": "workspace:*",
-    "picomatch": "^4.0.3"
+    "@modelcontextprotocol/sdk": "1.31.0",
+    "picomatch": "^4.0.3",
+    "zod": "4.6.5"
   },
   "devDependencies": {
     "@types/picomatch": "^4.0.0"

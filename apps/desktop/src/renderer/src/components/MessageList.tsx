@@ -1,7 +1,7 @@
-import { Brain, ChevronDown, Copy, GitBranch, Undo2 } from 'lucide-react';
+import { Brain, ChevronDown, Copy, GitBranch, Layers, Undo2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { messageText, type AssistantMessage, type StoredMessage } from '@khalid-agent/shared';
-import type { ApprovalPrompt, SessionDetail, ToolResultView, TurnSummary } from '../../../shared/api';
+import type { ApprovalPrompt, CompactionView, SessionDetail, ToolResultView, TurnSummary } from '../../../shared/api';
 import { useT } from '../i18n';
 import type { LiveTurn } from '../store';
 import { Markdown } from './Markdown';
@@ -98,23 +98,54 @@ function UserBubble({ message, onBranch, onRewind }: { message: StoredMessage; o
   );
 }
 
+/** Marks where older messages were summarized; the summary is what the model sees from then on. */
+function CompactionDivider({ compaction }: { compaction: CompactionView }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="space-y-2">
+      <button type="button" onClick={() => setOpen(!open)} className="flex w-full items-center gap-3 text-[12px] text-muted hover:text-fg">
+        <span className="h-px flex-1 bg-line" />
+        <Layers size={13} />
+        {t('compactedHere')}
+        <ChevronDown size={12} className={cx('transition', open && 'rotate-180')} />
+        <span className="h-px flex-1 bg-line" />
+      </button>
+      {open && (
+        <div className="rounded-xl border border-line bg-panel2/40 px-4 py-3 text-[13px]">
+          <Markdown text={compaction.summary} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AssistantStep({
   message,
   results,
   approvals,
   running,
+  subagents,
 }: {
   message: AssistantMessage;
   results: Record<string, ToolResultView>;
   approvals: ApprovalPrompt[];
   running: boolean;
+  subagents?: LiveTurn['subagents'];
 }) {
   return (
     <div className="space-y-2.5">
       {message.reasoning && <Reasoning text={message.reasoning} />}
       {message.content && <Markdown text={message.content} />}
       {message.tool_calls?.map((call) => (
-        <ToolCard key={call.id} call={call} result={results[call.id]} approval={approvals.find((a) => a.callId === call.id)} running={running} />
+        <ToolCard
+          key={call.id}
+          call={call}
+          result={results[call.id]}
+          approval={approvals.find((a) => a.callId === call.id)}
+          running={running}
+          subagent={subagents?.[call.id]}
+        />
       ))}
     </div>
   );
@@ -145,6 +176,14 @@ export function MessageList({
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
+  // Dividers go just before the first message after each compaction point.
+  let lastSeq = 0;
+  const dividers = (seq: number) => {
+    const found = detail.compactions.filter((c) => c.uptoSeq >= lastSeq && c.uptoSeq < seq);
+    lastSeq = seq;
+    return found.map((c) => <CompactionDivider key={`c${c.uptoSeq}-${c.createdAt}`} compaction={c} />);
+  };
+
   // Follow the stream unless the user scrolled up to read.
   // (Scroll the list itself: scrollIntoView would also scroll the window and shift the whole layout.)
   useEffect(() => {
@@ -166,21 +205,30 @@ export function MessageList({
           const isLast = index === turns.length - 1;
           return (
             <div key={turn.user.id} className="space-y-4">
+              {dividers(turn.user.seq)}
               <UserBubble
                 message={turn.user}
                 onBranch={running ? undefined : () => onBranch(turn.user.seq)}
                 onRewind={running ? undefined : () => onRewind(turn.user.seq)}
               />
               {turn.steps.map((step) => (
-                <AssistantStep key={step.id} message={step.message as AssistantMessage} results={allResults} approvals={approvals} running={running && isLast} />
+                <div key={step.id} className="space-y-4">
+                  {dividers(step.seq)}
+                  <AssistantStep message={step.message as AssistantMessage} results={allResults} approvals={approvals} running={running && isLast} subagents={live?.subagents} />
+                </div>
               ))}
+              {isLast && running && live?.compacting && (
+                <div className="flex items-center gap-2 text-[13px] text-muted">
+                  <Spinner /> {t('compacting')}
+                </div>
+              )}
               {isLast && running && live && (live.reasoning || live.text) && (
                 <div className="space-y-2.5">
                   {live.reasoning && <Reasoning text={live.reasoning} live={!live.text} />}
                   {live.text && <Markdown text={live.text} streaming />}
                 </div>
               )}
-              {isLast && running && live && !live.text && !live.reasoning && approvals.length === 0 && (
+              {isLast && running && live && !live.text && !live.reasoning && !live.compacting && approvals.length === 0 && (
                 <div className="flex items-center gap-2 text-[13px] text-muted">
                   <Spinner /> {t('working')}
                 </div>

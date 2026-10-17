@@ -18,6 +18,8 @@ export interface Session {
   systemPrompt: string | null;
   parentSessionId: string | null;
   forkedFromSeq: number | null;
+  /** "subagent" sessions are runs of the agent tool, hidden from chat lists. */
+  kind: 'chat' | 'subagent';
   promptTokens: number;
   completionTokens: number;
   totalCost: number;

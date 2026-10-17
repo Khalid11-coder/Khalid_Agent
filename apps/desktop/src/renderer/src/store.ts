@@ -25,11 +25,26 @@ export interface LiveTurn {
   /** Results that arrived before the tool message was saved. */
   results: Record<string, ToolResultView>;
   fallback: boolean;
+  /** Older messages are being summarized right now. */
+  compacting: boolean;
+  /** Per `agent` tool call: what its sub-agent is doing. */
+  subagents: Record<string, SubagentStep[]>;
 }
 
-const emptyLive = (): LiveTurn => ({ text: '', reasoning: '', results: {}, fallback: false });
+export interface SubagentStep {
+  callId: string;
+  toolName: string;
+  summary: string;
+  done: boolean;
+  failed: boolean;
+}
 
-export type SettingsTab = 'general' | 'providers' | 'models' | 'permissions' | 'memory';
+const emptyLive = (): LiveTurn => ({ text: '', reasoning: '', results: {}, fallback: false, compacting: false, subagents: {} });
+
+/** MCP servers already reported as down, per session (one toast each). */
+const reportedMcp = new Set<string>();
+
+export type SettingsTab = 'general' | 'providers' | 'models' | 'permissions' | 'memory' | 'extensions';
 
 interface Toast {
   id: number;
@@ -271,6 +286,39 @@ function onChatEvent({ sessionId, event }: MainEvents['chat:event']): void {
     case 'tool_mode_fallback':
       patchLive(sessionId, (l) => ({ ...l, fallback: true }));
       break;
+    case 'compaction_start':
+      patchLive(sessionId, (l) => ({ ...l, compacting: true }));
+      break;
+    case 'compaction_end':
+      void refreshDetail(sessionId).then(() => patchLive(sessionId, (l) => ({ ...l, compacting: false })));
+      break;
+    case 'compaction_failed':
+      patchLive(sessionId, (l) => ({ ...l, compacting: false }));
+      toast(e.error, 'error');
+      break;
+    case 'subagent': {
+      const inner = e.event;
+      if (inner.type !== 'tool_start' && inner.type !== 'tool_end') break;
+      patchLive(sessionId, (l) => {
+        const steps = [...(l.subagents[e.callId] ?? [])];
+        if (inner.type === 'tool_start') {
+          steps.push({ callId: inner.call.id, toolName: inner.toolName, summary: inner.summary, done: false, failed: false });
+        } else {
+          const i = steps.findIndex((s) => s.callId === inner.call.id);
+          if (i >= 0) steps[i] = { ...steps[i]!, done: true, failed: Boolean(inner.result.isError) };
+        }
+        return { ...l, subagents: { ...l.subagents, [e.callId]: steps } };
+      });
+      break;
+    }
+    case 'mcp_error': {
+      const key = `${sessionId}:${e.server}`;
+      if (!reportedMcp.has(key)) {
+        reportedMcp.add(key);
+        toast(`MCP "${e.server}": ${e.error}`, 'error');
+      }
+      break;
+    }
     default:
       break;
   }

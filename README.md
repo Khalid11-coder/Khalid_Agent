@@ -49,6 +49,34 @@ The first run downloads two native pieces into `apps/desktop/native` and the Ele
 
 The desktop app and `ka` share one database (`~/.khalid_agent`), so providers, chats and memory appear in both.
 
+### بناء المثبّت · Building the Windows installer
+
+```bash
+pnpm build                                   # workspace packages
+pnpm --filter @khalid-agent/desktop dist     # → apps/desktop/release/Khalid_Agent-Setup-<version>.exe
+pnpm --filter @khalid-agent/desktop dist:dir # → apps/desktop/release/win-unpacked/ (no installer; for testing)
+```
+
+- The main process is **bundled into one file**: workspace packages, the MCP SDK, the SQLite library code and the updater. The installed app therefore needs no `node_modules`; only the SQLite native binding (`resources/native/`) and the bundled CLI (`resources/cli/ka.mjs`) sit beside it.
+- The installer is per-user (no admin rights), offers Arabic and English, and lets you choose the folder. Uninstalling keeps your chats and keys in `~/.khalid_agent`.
+- The app icon is generated from SVG by `pnpm --filter @khalid-agent/desktop icon` (→ `build/icon.png`).
+- **Code signing:** the build is unsigned, so Windows SmartScreen will warn on first run ("More info → Run anyway"). To sign it, set `CSC_LINK` (a `.pfx` file) and `CSC_KEY_PASSWORD` before `dist`; electron-builder signs automatically.
+
+### التحديث التلقائي · Auto-update
+
+Updates are off unless the build has an update channel. To enable them, upload each release to any HTTPS folder (a web server, S3, GitHub Pages…) and build with its URL:
+
+```bash
+KA_UPDATE_URL=https://downloads.example.com/khalid-agent pnpm --filter @khalid-agent/desktop dist
+# then upload release/latest.yml and release/Khalid_Agent-Setup-<version>.exe(.blockmap) to that folder
+```
+
+The app checks a few seconds after it starts and then every 6 hours. Updates download in the background, and **Settings → General** shows the status, with a **Restart to update** button once a download is ready.
+
+### أمر ka من التطبيق · The `ka` command from the installed app
+
+**Settings → General → Install the ka command** puts a small `ka.cmd` launcher in `%LOCALAPPDATA%\Microsoft\WindowsApps`, which is on your PATH by default on Windows 10 and 11. It runs the bundled CLI with the app's own runtime and SQLite build, so no Node.js install is needed and the terminal shares the app's chats. Open a new terminal and type `ka`.
+
 ## الأوامر · Commands
 
 | Command | |
@@ -62,9 +90,10 @@ The desktop app and `ka` share one database (`~/.khalid_agent`), so providers, c
 | `ka sessions` · `show` · `tree` · `export` · `search` · `remove` · `stats` | browse saved sessions |
 | `ka memory` · `add` · `edit` · `rm` | what the agent remembers |
 | `ka permissions` · `add` · `remove` | allow / ask / deny rules |
+| `ka mcp` · `skills` · `hooks` · `trust` | extensions |
 | `ka info` | where data lives |
 
-Inside the chat: `/mode`, `/undo`, `/rewind`, `/permissions`, `/memory`, `/remember`, `/forget`, `/branch`, `/tree`, `/title`, `/model`, `/models`, `/tools`, `/todos`, `/new`, `/sessions`, `/resume`, `/fork`, `/system`, `/cost`, `/history`, `/help`.
+Inside the chat: `/compact`, `/skills`, `/mcp`, `/hooks`, `/<skill>`, `/mode`, `/undo`, `/rewind`, `/permissions`, `/memory`, `/remember`, `/forget`, `/branch`, `/tree`, `/title`, `/model`, `/models`, `/tools`, `/todos`, `/new`, `/sessions`, `/resume`, `/fork`, `/system`, `/cost`, `/history`, `/help`.
 
 ## الوكيل والأدوات · Agent & tools
 
@@ -122,6 +151,65 @@ Short, durable facts are added to the system prompt of every new session: prefer
 - You manage them with `ka memory [add|edit|rm] [--global]`, or in the chat with `/memory`, `/remember [-g] <fact>` and `/forget m3`.
 - Project memories apply to one folder. Global ones (`-g`) apply everywhere.
 
+## السياق الطويل · Context compaction
+
+When a conversation gets close to the model's context window, the older part is summarized automatically: goal, decisions, files, current state, next steps. The model then sees *summary + recent messages*. The history itself is kept and still shows in full; the UI marks where the summary starts.
+
+- Automatic: triggers at ~80% of the window, using the model's known context size (or `context_window_default`, 32k). Cuts happen only between turns or steps, never between a tool call and its result.
+- On overflow: if a provider rejects a request as too long, the agent compacts more aggressively and retries once.
+- Manual: `/compact` in the CLI, or **Compact context** in the desktop menu.
+
+## الإضافات · Extensions
+
+### MCP servers
+
+```bash
+ka mcp add files -- npx -y @modelcontextprotocol/server-filesystem .   # stdio, this project
+ka mcp add docs --url https://example.com/mcp -H "Authorization: Bearer …" --global
+ka mcp            # status and tools
+```
+
+Tools appear as `mcp__<server>__<tool>`. Tools a server marks read-only run freely; others ask in `ask` mode. Rules can match them by pattern, e.g. `ka permissions add allow "mcp__docs__*"`. A server that fails to start is reported, and the conversation goes on without it.
+
+### Sub-agents
+
+The model can call the `agent` tool to hand a self-contained task to a sub-agent with a fresh context. Only the sub-agent's final report comes back, which keeps the main context small. Research sub-agents (the default) are read-only, and several run in parallel. General sub-agents use the same tools, and their changes still need your approval. Read-only tool calls in the same step run in parallel too.
+
+### Skills
+
+Saved instructions in Markdown: `~/.khalid_agent/skills/<name>/SKILL.md` (global) or `.khalid/skills/<name>.md` (project).
+
+```markdown
+---
+name: review
+description: Review a change the way this team does
+---
+Check naming, tests and error handling in $ARGUMENTS.
+```
+
+Type `/review src/app.ts` in a chat. The model also sees the list of skills and can load one with `use_skill`. Create one with `ka skills new <name>`.
+
+### Hooks
+
+Your own commands, run on agent events:
+
+| Event | Exit code 2 means |
+|---|---|
+| `PreToolUse` | block the call (the output is told to the model) |
+| `PostToolUse` | send the output back to the model as feedback (e.g. lint errors) |
+| `UserPromptSubmit` | block the message (otherwise the output is added as context) |
+| `Stop` | (runs when a turn ends) |
+
+```bash
+ka hooks add PostToolUse "npx eslint $KA_FILE" --matcher "edit_file|write_file"
+```
+
+Hooks receive `KA_EVENT`, `KA_TOOL`, `KA_TOOL_INPUT`, `KA_FILE`, `KA_SESSION_ID` and `KA_PROJECT_DIR`, plus the same data as JSON on stdin.
+
+### Shared project settings and trust
+
+A repository can ship `.khalid/settings.json` with `permissions`, `mcpServers` and `hooks`. Because MCP servers and hooks run commands, entries from this file stay inactive until you trust them with `ka trust` or in the desktop Extensions tab. Trust is tied to the exact config, so if the file changes you are asked again.
+
 ## الفروع والعناوين · Branches & titles
 
 - `/branch [n]` starts a new session from just before turn *n*, to try it differently. The original is untouched. `/fork` copies the whole session.
@@ -177,5 +265,5 @@ pnpm test         # vitest (uses the mock server; no network needed)
 - [x] **Phase 4** — project & global memory (agent tools + `ka memory`), `/branch` and `/tree`, LLM-generated titles
 - [x] **Phase 5** — desktop app (Electron + React, Arabic RTL, inline approvals, diffs, undo/branch, settings)
 - [ ] **Phase 5b** — embedded terminal panel, image attachments, file tree
-- [ ] **Phase 6** — context compaction, MCP client, sub-agents, skills, hooks
-- [ ] **Phase 7** — packaging, auto-update, docs
+- [x] **Phase 6** — context compaction, MCP client (stdio + HTTP), sub-agents, skills, hooks, trust for shared project settings
+- [x] **Phase 7** — Windows installer (bundled, per-user NSIS, AR/EN), auto-update channel, `ka` command from the app, docs

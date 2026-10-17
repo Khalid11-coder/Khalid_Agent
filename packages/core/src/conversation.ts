@@ -26,7 +26,24 @@ import {
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { KhalidAgent } from './agent.js';
+import type { Compaction } from '@khalid-agent/storage';
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  KEEP_RATIO,
+  chooseCut,
+  contextBudget,
+  estimateTokens,
+  isContextOverflow,
+  messagesTokens,
+  renderTranscript,
+  summaryRequest,
+  type ContextBudget,
+} from './context.js';
+import type { ResolvedHook } from './extensions.js';
+import { runHooks, type HookRun } from './hooks.js';
 import { memoryPromptSection, memoryTools } from './memory.js';
+import { expandSkill, loadSkills, skillsPromptSection, useSkillTool, type Skill } from './skills.js';
+import { createAgentTool } from './subagent.js';
 import { PermissionPolicy, suggestRules, type PermissionRules } from './permissions.js';
 import { cleanTitle, titlePrompt } from './titles.js';
 import type { ResolvedModel } from './provider-service.js';
@@ -85,7 +102,20 @@ export type AgentEvent =
   /** The model rejected native tools; the turn continues with prompt-based (XML) tool calling. */
   | { type: 'tool_mode_fallback'; reason: string }
   | { type: 'tool_start'; call: ToolCall; toolName: string; summary: string }
-  | { type: 'tool_end'; call: ToolCall; toolName: string; summary: string; result: ToolResult; durationMs: number };
+  | { type: 'tool_end'; call: ToolCall; toolName: string; summary: string; result: ToolResult; durationMs: number }
+  | { type: 'compaction_start'; reason: CompactionReason; messages: number; tokensBefore: number }
+  | { type: 'compaction_end'; reason: CompactionReason; uptoSeq: number; tokensBefore: number; tokensAfter: number }
+  | { type: 'compaction_failed'; error: string }
+  /** Progress of a sub-agent started by the `agent` tool call `callId`. */
+  | { type: 'subagent'; callId: string; sessionId: string; event: AgentEvent }
+  | { type: 'hook'; run: HookRun }
+  | { type: 'mcp_error'; server: string; error: string };
+
+/** auto: the request would not fit · overflow: the provider said it did not fit · manual: the user asked. */
+export type CompactionReason = 'auto' | 'overflow' | 'manual';
+
+/** Settings key: context window assumed for models whose size is unknown. */
+export const CONTEXT_WINDOW_KEY = 'context_window_default';
 
 export interface StartOptions {
   cwd: string;
@@ -109,6 +139,12 @@ export interface SendOptions {
   memory?: boolean;
   /** Generate an LLM title after the first turn (default true; off when the title model is "off"). */
   autoTitle?: boolean;
+  /** Summarize old messages when the context window fills up (default true). */
+  autoCompact?: boolean;
+  /** Offer tools from configured MCP servers (default true when tools are given). */
+  mcp?: boolean;
+  /** Offer the `agent` tool for sub-agents (default true in chats; never inside a sub-agent). */
+  subagents?: boolean;
 }
 
 export interface TurnResult {
@@ -182,6 +218,8 @@ export class Conversation {
     private readonly agent: KhalidAgent,
     private current: Session,
     readonly cwd: string,
+    /** 0 for chats, 1 for sub-agents (which cannot start sub-agents themselves). */
+    readonly depth = 0,
   ) {
     this.toolState.todos = this.restoreTodos();
     this.memTools = memoryTools({ store: agent.store, projectId: () => this.current.projectId, sessionId: () => this.current.id });
@@ -262,12 +300,75 @@ export class Conversation {
       shell: tools.length ? detectShell().label : undefined,
       memory: memoryPromptSection(this.memories(), tools.some((t) => t.name === 'memory_save')),
     });
+    if (tools.some((t) => t.name === 'use_skill')) system += `\n\n${skillsPromptSection(loadSkills(this.agent.dataDir, this.cwd))}`;
     if (tools.length && options.toolMode === 'xml') system += `\n\n${xmlToolInstructions(tools)}`;
 
-    let history = repairToolHistory(this.history().map((m) => m.message));
+    // After a compaction the model sees the summary instead of the messages it covers.
+    const compaction = this.agent.store.compactions.latest(this.id);
+    const visible = compaction ? this.history().filter((m) => m.seq > compaction.uptoSeq) : this.history();
+    if (compaction) {
+      system += `\n\n# Summary of the earlier conversation\nEarlier messages were summarized to fit the context window:\n\n${compaction.summary}`;
+    }
+
+    let history = repairToolHistory(visible.map((m) => m.message));
     // Without native tools in the request, tool traffic must be plain text or strict APIs reject it.
     if (!tools.length || options.toolMode === 'xml') history = toXmlHistory(history);
+    // Strict APIs want a user message first; after a mid-turn cut the kept part may start with the assistant.
+    if (compaction && history[0]?.role !== 'user') history.unshift({ role: 'user', content: '(Continuing from the summary of the earlier conversation above.)' });
     return [{ role: 'system', content: system }, ...history];
+  }
+
+  /** Summaries made by compaction, oldest first (for UIs to mark where they apply). */
+  compactions(): Compaction[] {
+    return this.agent.store.compactions.list(this.id);
+  }
+
+  contextBudget(model: ResolvedModel = this.model()): ContextBudget {
+    return contextBudget(model.info, this.agent.store.settings.get<number>(CONTEXT_WINDOW_KEY) ?? DEFAULT_CONTEXT_WINDOW);
+  }
+
+  /** Estimated prompt tokens of a request (messages plus tool definitions). */
+  estimateRequest(messages: ChatMessage[], tools: Tool[] = []): number {
+    return messagesTokens(messages) + (tools.length ? estimateTokens(JSON.stringify(tools.map(toDefinition))) : 0);
+  }
+
+  /**
+   * Summarizes the oldest part of the conversation (everything except roughly the last 30% of the window) so
+   * later requests fit. History is kept; returns null when there is nothing old enough to summarize.
+   */
+  async compact(options: { signal?: AbortSignal; onEvent?: (event: AgentEvent) => void; reason?: CompactionReason } = {}): Promise<Compaction | null> {
+    const { store, providers } = this.agent;
+    const model = this.model();
+    const budget = this.contextBudget(model);
+    const usable = budget.window - budget.reserve;
+    const previous = store.compactions.latest(this.id);
+    const active = this.history().filter((m) => !previous || m.seq > previous.uptoSeq);
+    const reason = options.reason ?? 'manual';
+    const activeTokens = messagesTokens(active.map((m) => m.message));
+    // After an overflow error the real limit is evidently smaller than assumed: keep much less.
+    const keep = reason === 'overflow' ? Math.min(usable * KEEP_RATIO, activeTokens * 0.25) : usable * KEEP_RATIO;
+    const cut = chooseCut(active, Math.floor(keep));
+    if (cut === null) return null;
+
+    const covered = active.slice(0, cut);
+    const tokensBefore = activeTokens + (previous ? estimateTokens(previous.summary) : 0);
+    options.onEvent?.({ type: 'compaction_start', reason, messages: covered.length, tokensBefore });
+
+    // ~3 characters per token leaves the summarizer room for its own answer.
+    const transcript = renderTranscript(covered, Math.floor(usable * 0.6 * 3));
+    const result = await providers
+      .client(model.provider)
+      .complete(
+        { model: model.modelId, messages: summaryRequest(previous?.summary ?? null, transcript), maxTokens: Math.min(4000, budget.reserve), temperature: 0.2 },
+        options.signal,
+      );
+    if (result.usage) store.sessions.addUsage(this.id, result.usage.promptTokens, result.usage.completionTokens, computeCost(result.usage, model));
+    const summary = (typeof result.message.content === 'string' ? result.message.content : '').trim();
+    if (!summary || result.finishReason === 'aborted') throw new Error('Compaction failed: the model returned no summary');
+
+    const compaction = store.compactions.add({ sessionId: this.id, uptoSeq: covered.at(-1)!.seq, summary, tokensBefore, model: model.ref });
+    options.onEvent?.({ type: 'compaction_end', reason, uptoSeq: compaction.uptoSeq, tokensBefore, tokensAfter: estimateTokens(summary) });
+    return compaction;
   }
 
   /** Memories visible in this session: its project's and the global ones. */
@@ -293,20 +394,89 @@ export class Conversation {
     this.agent.store.sessions.deleteIfEmpty(this.id);
   }
 
+  /** A hidden child session for the agent tool, on the same model and project. */
+  spawnSubagent(label: string, instructions: string): Conversation {
+    const session = this.agent.store.sessions.create({
+      projectId: this.current.projectId,
+      model: this.model().ref,
+      systemPrompt: instructions,
+      title: label,
+      kind: 'subagent',
+      parentSessionId: this.id,
+    });
+    return new Conversation(this.agent, session, this.cwd, this.depth + 1);
+  }
+
+  /** Adds usage spent elsewhere on this session's behalf (sub-agents) to its totals. */
+  addUsageFrom(usage: Usage | undefined, cost: number | null): void {
+    if (!usage) return;
+    this.agent.store.sessions.addUsage(this.id, usage.promptTokens, usage.completionTokens, cost);
+    this.current = this.agent.store.sessions.get(this.id) ?? this.current;
+  }
+
+  /** Everything the model may call this turn: the caller's tools plus memory, skills, MCP and sub-agents. */
+  private async assembleTools(options: SendOptions, mode: PermissionMode, skills: Skill[], emit: (event: AgentEvent) => void): Promise<Tool[]> {
+    const base = options.tools ?? [];
+    if (!base.length) return [];
+    const all = [...base];
+    if (options.memory !== false) all.push(...this.memTools);
+    if (skills.length) all.push(useSkillTool(() => skills));
+    if (options.mcp !== false) {
+      const servers = this.agent.extensions.mcpServers(this.project());
+      if (servers.length) {
+        const { tools, errors } = await this.agent.mcp.tools(servers);
+        all.push(...tools);
+        for (const e of errors) emit({ type: 'mcp_error', server: e.server, error: e.error });
+      }
+    }
+    // First definition of a name wins (built-ins cannot be shadowed by an MCP server).
+    const unique = all.filter((t, i) => all.findIndex((x) => x.name === t.name) === i);
+    if (this.depth === 0 && options.subagents !== false) {
+      unique.push(createAgentTool({ parent: this, tools: [...unique], mode, approve: options.approve, emit }));
+    }
+    return unique.filter((t) => mode !== 'plan' || t.risk === 'read');
+  }
+
+  /** Several calls in one step run at once when none can change anything or needs a prompt. */
+  private canRunConcurrently(call: ToolCall, tools: Tool[]): boolean {
+    const tool = tools.find((t) => t.name === call.function.name);
+    if (!tool) return true;
+    if (tool.risk !== 'read') return false;
+    let input: unknown;
+    try {
+      input = parseArguments(call.function.arguments);
+    } catch {
+      return true; // fails fast with an error result
+    }
+    if (tool.name === 'agent' && (input as { mode?: string } | null)?.mode === 'general') return false;
+    return this.policy().evaluate(tool, input).action !== 'ask';
+  }
+
   async send(input: string, options: SendOptions = {}): Promise<TurnResult> {
     const { store } = this.agent;
     const model = this.model();
     const client = this.agent.providers.client(model.provider);
     const mode = options.mode ?? 'ask';
-    const offered = options.tools?.length && options.memory !== false ? [...options.tools, ...this.memTools] : (options.tools ?? []);
-    const tools = offered.filter((t) => mode !== 'plan' || t.risk === 'read');
     const untitled = this.current.title === null;
     const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS;
     const signal = options.signal ?? new AbortController().signal;
     const emit = (event: AgentEvent) => options.onEvent?.(event);
     let toolMode = this.toolMode(model);
+    const skills = loadSkills(this.agent.dataDir, this.cwd);
+    const hooks = this.agent.extensions.hooks(this.project());
+    const tools = await this.assembleTools(options, mode, skills, emit);
 
-    const userMessage = store.messages.append(this.id, { role: 'user', content: input });
+    // "/skill-name args" becomes the skill's instructions; the original text is kept in meta for UIs.
+    const expanded = expandSkill(input, skills);
+    let content = expanded?.text ?? input;
+    const promptRuns = await runHooks(hooks, { event: 'UserPromptSubmit', sessionId: this.id, projectDir: this.cwd, prompt: content }, signal);
+    for (const run of promptRuns) emit({ type: 'hook', run });
+    const blocker = promptRuns.find((r) => r.blocking);
+    if (blocker) throw new Error(`Blocked by a UserPromptSubmit hook (${blocker.command}): ${blocker.output || 'no reason given'}`);
+    const hookContext = promptRuns.filter((r) => r.exitCode === 0 && r.output).map((r) => r.output);
+    if (hookContext.length) content += `\n\n<hook-context>\n${hookContext.join('\n\n')}\n</hook-context>`;
+
+    const userMessage = store.messages.append(this.id, { role: 'user', content }, expanded ? { meta: { skill: expanded.skill.name, input } } : {});
     const started = Date.now();
     const usage: Usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     let sawUsage = false;
@@ -316,6 +486,7 @@ export class Conversation {
     let steps = 0;
     let toolCalls = 0;
     let produced = false;
+    let overflowRetried = false;
 
     for (;;) {
       if (steps >= maxSteps) {
@@ -329,9 +500,19 @@ export class Conversation {
       const xml = tools.length > 0 && toolMode === 'xml';
       const filter = xml ? new ToolCallTextFilter() : null;
       try {
+        let messages = this.buildMessages({ tools, toolMode, planMode: mode === 'plan' });
+        if (options.autoCompact !== false && this.estimateRequest(messages, tools) > this.contextBudget(model).trigger) {
+          try {
+            if (await this.compact({ signal, onEvent: emit, reason: 'auto' })) messages = this.buildMessages({ tools, toolMode, planMode: mode === 'plan' });
+          } catch (err) {
+            if (signal.aborted) throw err;
+            // Not fatal: try the request uncompacted (the overflow retry below may still rescue it).
+            emit({ type: 'compaction_failed', error: err instanceof Error ? err.message : String(err) });
+          }
+        }
         const request: ChatRequest = {
           model: model.modelId,
-          messages: this.buildMessages({ tools, toolMode, planMode: mode === 'plan' }),
+          messages,
           temperature: options.temperature,
           maxTokens: options.maxTokens,
         };
@@ -352,6 +533,14 @@ export class Conversation {
           emit({ type: 'tool_mode_fallback', reason: (err as Error).message });
           steps--;
           continue;
+        }
+        // The model's real limit was smaller than we thought: compact once and retry the step.
+        if (acc.isEmpty && !overflowRetried && options.autoCompact !== false && isContextOverflow(err)) {
+          overflowRetried = true;
+          if (await this.compact({ signal, onEvent: emit, reason: 'overflow' })) {
+            steps--;
+            continue;
+          }
         }
         // Keep partial output; if the turn produced nothing, forget the user message so a retry starts clean.
         if (!acc.isEmpty) store.messages.append(this.id, acc.toMessage(), { model: model.ref, finishReason: 'error' });
@@ -394,21 +583,32 @@ export class Conversation {
       const calls = message.tool_calls ?? [];
       if (reason === 'aborted' || calls.length === 0 || tools.length === 0) break;
 
-      for (const call of calls) {
-        toolCalls++;
-        const outcome: ToolOutcome = signal.aborted
-          ? { toolName: call.function.name, summary: '', result: { output: 'Cancelled by the user.', isError: true } }
-          : await this.runTool(call, tools, mode, options.approve, signal, emit, userMessage.seq);
+      const runOne = (call: ToolCall): Promise<ToolOutcome> =>
+        signal.aborted
+          ? Promise.resolve({ toolName: call.function.name, summary: '', result: { output: 'Cancelled by the user.', isError: true } })
+          : this.runTool(call, tools, mode, options.approve, signal, emit, userMessage.seq, hooks);
+      const save = (call: ToolCall, outcome: ToolOutcome) =>
         store.messages.append(
           this.id,
           { role: 'tool', tool_call_id: call.id, content: outcome.result.output },
           { meta: { tool: outcome.toolName, summary: outcome.summary, isError: Boolean(outcome.result.isError), ...outcome.result.meta } },
         );
+      toolCalls += calls.length;
+      if (calls.length > 1 && calls.every((c) => this.canRunConcurrently(c, tools))) {
+        const outcomes = await Promise.all(calls.map(runOne));
+        calls.forEach((call, i) => save(call, outcomes[i]!));
+      } else {
+        for (const call of calls) save(call, await runOne(call));
       }
       if (signal.aborted) {
         finishReason = 'aborted';
         break;
       }
+    }
+
+    if (!signal.aborted && hooks.some((h) => h.event === 'Stop')) {
+      const runs = await runHooks(hooks, { event: 'Stop', sessionId: this.id, projectDir: this.cwd }, signal);
+      for (const run of runs) emit({ type: 'hook', run });
     }
 
     this.current = store.sessions.get(this.id) ?? this.current;
@@ -437,6 +637,7 @@ export class Conversation {
     signal: AbortSignal,
     emit: (event: AgentEvent) => void,
     turnSeq: number,
+    hooks: ResolvedHook[],
   ): Promise<ToolOutcome> {
     const toolName = call.function.name;
     const started = Date.now();
@@ -478,7 +679,15 @@ export class Conversation {
       signal,
       state: this.toolState,
       beforeWrite: (abs) => this.snapshot(turnSeq, abs),
+      callId: call.id,
     };
+    const hookBase = { sessionId: this.id, projectDir: this.cwd, tool: toolName, input };
+    const pre = await runHooks(hooks, { ...hookBase, event: 'PreToolUse' }, signal);
+    for (const run of pre) emit({ type: 'hook', run });
+    const veto = pre.find((r) => r.blocking);
+    if (veto) {
+      return finish({ output: `Blocked by a PreToolUse hook (${veto.command}): ${veto.output || 'no reason given'}`, isError: true, meta: { hookBlocked: true } });
+    }
     const evaluation = this.policy().evaluate(tool, input);
     if (evaluation.action === 'deny') {
       return finish({
@@ -503,7 +712,13 @@ export class Conversation {
         }
         if (decision.remember && suggestedRules.length) this.rememberRules(suggestedRules, decision.remember);
       }
-      return finish(await tool.run(input, ctx));
+      let result = await tool.run(input, ctx);
+      const post = await runHooks(hooks, { ...hookBase, event: 'PostToolUse', output: result.output.slice(0, 8000) }, signal);
+      for (const run of post) emit({ type: 'hook', run });
+      // Exit code 2 from a PostToolUse hook is feedback for the model (e.g. lint errors after an edit).
+      const feedback = post.filter((r) => r.blocking && r.output).map((r) => r.output);
+      if (feedback.length) result = { ...result, output: `${result.output}\n\nHook feedback:\n${feedback.join('\n\n')}` };
+      return finish(result);
     } catch (err) {
       const message = err instanceof ToolError ? err.message : `Tool failed: ${err instanceof Error ? err.message : String(err)}`;
       return finish({ output: message, isError: true });
@@ -640,6 +855,7 @@ export class Conversation {
     let removedMessages = 0;
     if (conversation) {
       removedMessages = messages.deleteFrom(this.id, seq);
+      this.agent.store.compactions.deleteFrom(this.id, seq); // summaries that include removed messages
       this.toolState.todos = this.restoreTodos();
       this.current = this.agent.store.sessions.get(this.id) ?? this.current;
     }

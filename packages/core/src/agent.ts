@@ -2,6 +2,8 @@ import { basename, join, resolve } from 'node:path';
 import type { Project } from '@khalid-agent/shared';
 import { LocalSecretCodec, defaultDataDir, openStore, type SecretCodec, type Store } from '@khalid-agent/storage';
 import { Conversation, type StartOptions } from './conversation.js';
+import { ExtensionsService } from './extensions.js';
+import { McpManager } from './mcp.js';
 import { PermissionService } from './permission-service.js';
 import { ProviderService } from './provider-service.js';
 
@@ -24,6 +26,9 @@ export class KhalidAgent {
   readonly secrets: SecretCodec;
   readonly providers: ProviderService;
   readonly permissions: PermissionService;
+  readonly extensions: ExtensionsService;
+  /** MCP connections, shared by every conversation in this process. */
+  readonly mcp = new McpManager();
 
   private constructor(options: KhalidAgentOptions) {
     this.dataDir = options.dataDir ?? defaultDataDir();
@@ -32,6 +37,7 @@ export class KhalidAgent {
     this.secrets = options.secrets ?? new LocalSecretCodec(join(this.dataDir, 'secret.key'));
     this.providers = new ProviderService(this.store, this.secrets, options.fetch);
     this.permissions = new PermissionService(this.store);
+    this.extensions = new ExtensionsService(this.store);
   }
 
   static open(options: KhalidAgentOptions = {}): KhalidAgent {
@@ -53,6 +59,13 @@ export class KhalidAgent {
   }
 
   close(): void {
+    void this.mcp.closeAll(); // stops stdio MCP server processes
+    this.store.close();
+  }
+
+  /** Like close(), but waits for MCP servers to shut down. */
+  async dispose(): Promise<void> {
+    await this.mcp.closeAll();
     this.store.close();
   }
 }

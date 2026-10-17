@@ -36,8 +36,8 @@ describe('ProviderService', () => {
     expect(() => agent.providers.add({ name: 'mock', baseUrl: mock.url })).toThrow(/already exists/);
     expect(() => agent.providers.add({ name: 'bad name!', baseUrl: mock.url })).toThrow(/Invalid provider name/);
 
-    expect(await agent.providers.test('mock')).toMatchObject({ ok: true, modelCount: 4 });
-    expect(await agent.providers.syncModels('mock')).toBe(4);
+    expect(await agent.providers.test('mock')).toMatchObject({ ok: true, modelCount: 5 });
+    expect(await agent.providers.syncModels('mock')).toBe(5);
 
     expect(agent.providers.resolveModel('mock/mock-chat')).toMatchObject({ ref: 'mock/mock-chat', modelId: 'mock-chat' });
     expect(agent.providers.resolveModel('mock-chat').ref).toBe('mock/mock-chat'); // unique across providers

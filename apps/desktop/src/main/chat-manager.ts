@@ -13,6 +13,7 @@ interface PendingApproval {
 function toPayload(event: AgentEvent): ChatEventPayload {
   // Drop streamed argument fragments: the UI only needs to know a call is forming.
   if (event.type === 'tool_call_delta') return { type: 'tool_call_delta', index: event.index, name: event.name };
+  if (event.type === 'subagent') return { ...event, event: toPayload(event.event) };
   return event;
 }
 

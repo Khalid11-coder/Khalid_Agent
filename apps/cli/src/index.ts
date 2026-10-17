@@ -3,12 +3,13 @@ import { Command } from 'commander';
 import { APP_NAME, APP_VERSION } from '@khalid-agent/shared';
 import { SCHEMA_VERSION } from '@khalid-agent/storage';
 import { addChatOptions, registerChatCommand, runChat, type ChatFlags } from './commands/chat.js';
+import { registerExtensionCommands } from './commands/extensions.js';
 import { registerMemoryCommands } from './commands/memory.js';
 import { registerModelCommands } from './commands/models.js';
 import { registerPermissionCommands } from './commands/permissions.js';
 import { registerProviderCommands } from './commands/providers.js';
 import { registerSessionCommands } from './commands/sessions.js';
-import { closeAgent, getAgent } from './context.js';
+import { closeAgent, disposeAgent, getAgent } from './context.js';
 import { InputCancelled } from './input.js';
 import { fail, out } from './ui.js';
 
@@ -35,6 +36,7 @@ registerModelCommands(program);
 registerSessionCommands(program);
 registerPermissionCommands(program);
 registerMemoryCommands(program);
+registerExtensionCommands(program);
 
 program
   .command('info')
@@ -49,7 +51,8 @@ program
   });
 
 try {
-  await program.parseAsync();
+  // Explicit: under Electron (the desktop app's ka.cmd) Commander would otherwise read argv like a packaged app.
+  await program.parseAsync(process.argv, { from: 'node' });
 } catch (err) {
   if (err instanceof InputCancelled) process.exitCode = 130;
   else {
@@ -57,5 +60,5 @@ try {
     process.exitCode = 1;
   }
 } finally {
-  closeAgent();
+  await disposeAgent();
 }

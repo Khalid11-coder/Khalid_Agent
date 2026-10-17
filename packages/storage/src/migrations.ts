@@ -124,6 +124,21 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX idx_memories_project ON memories(project_id);
   CREATE INDEX idx_sessions_parent ON sessions(parent_session_id);
   `,
+  // v5 — context compaction summaries (history is kept; the model sees summary + recent messages);
+  //      session kind ('chat' | 'subagent') so sub-agent runs stay out of chat lists
+  `
+  CREATE TABLE compactions (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id    TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    upto_seq      INTEGER NOT NULL,
+    summary       TEXT NOT NULL,
+    tokens_before INTEGER,
+    model         TEXT,
+    created_at    INTEGER NOT NULL
+  );
+  CREATE INDEX idx_compactions_session ON compactions(session_id, upto_seq);
+  ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat';
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

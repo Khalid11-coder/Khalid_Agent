@@ -10,3 +10,5 @@ dist/
 out/
 apps/desktop/native/
 .dev/
+apps/desktop/release/
+apps/desktop/cli-bundle/

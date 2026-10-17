@@ -3,7 +3,9 @@ export {
   Conversation,
   DEFAULT_MAX_STEPS,
   computeCost,
+  CONTEXT_WINDOW_KEY,
   type AgentEvent,
+  type CompactionReason,
   type ApprovalDecision,
   type ApprovalRequest,
   type PermissionMode,
@@ -53,3 +55,34 @@ export { MAX_MEMORY_CHARS, cleanMemory, looksLikeSecret, memoryLabel, memoryProm
 export { TITLE_INSTRUCTIONS, cleanTitle, titlePrompt } from './titles.js';
 export { sessionTree, type SessionNode } from './branches.js';
 export { sessionToMarkdown } from './export.js';
+export {
+  COMPACT_THRESHOLD,
+  DEFAULT_CONTEXT_WINDOW,
+  KEEP_RATIO,
+  chooseCut,
+  contextBudget,
+  cutPoints,
+  estimateTokens,
+  isContextOverflow,
+  messagesTokens,
+  renderTranscript,
+  type ContextBudget,
+} from './context.js';
+export {
+  ExtensionsService,
+  HOOK_EVENTS,
+  PROJECT_SETTINGS_FILE,
+  fingerprint,
+  readProjectSettingsFile,
+  type ExtensionScope,
+  type HookConfig,
+  type HookEvent,
+  type HooksConfig,
+  type McpServerConfig,
+  type ResolvedHook,
+  type ResolvedMcpServer,
+} from './extensions.js';
+export { McpManager, mcpToolName, type McpServerStatus } from './mcp.js';
+export { runHooks, type HookPayload, type HookRun } from './hooks.js';
+export { expandSkill, loadSkills, parseSkillFile, skillsPromptSection, useSkillTool, type Skill } from './skills.js';
+export { SUBAGENT_INSTRUCTIONS, SUBAGENT_MAX_STEPS, createAgentTool } from './subagent.js';

@@ -20,6 +20,7 @@ interface SessionRow {
   system_prompt: string | null;
   parent_session_id: string | null;
   forked_from_seq: number | null;
+  kind: string;
   prompt_tokens: number;
   completion_tokens: number;
   total_cost: number;
@@ -59,6 +60,7 @@ const toSession = (r: SessionRow): Session => ({
   systemPrompt: r.system_prompt,
   parentSessionId: r.parent_session_id,
   forkedFromSeq: r.forked_from_seq,
+  kind: r.kind === 'subagent' ? 'subagent' : 'chat',
   promptTokens: r.prompt_tokens,
   completionTokens: r.completion_tokens,
   totalCost: r.total_cost,
@@ -133,6 +135,8 @@ export interface NewSession {
   model?: string | null;
   systemPrompt?: string | null;
   title?: string | null;
+  kind?: Session['kind'];
+  parentSessionId?: string | null;
 }
 
 export type SessionPatch = Partial<Pick<Session, 'title' | 'model' | 'systemPrompt'>>;
@@ -145,10 +149,10 @@ export class SessionsRepo {
     const id = randomUUID();
     this.db
       .prepare(
-        `INSERT INTO sessions (id, project_id, title, model, system_prompt, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sessions (id, project_id, title, model, system_prompt, kind, parent_session_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, input.projectId, input.title ?? null, input.model ?? null, input.systemPrompt ?? null, now, now);
+      .run(id, input.projectId, input.title ?? null, input.model ?? null, input.systemPrompt ?? null, input.kind ?? 'chat', input.parentSessionId ?? null, now, now);
     return this.get(id)!;
   }
 
@@ -168,7 +172,12 @@ export class SessionsRepo {
   }
 
   list(options: { projectId?: string | null; limit?: number } = {}): SessionSummary[] {
-    const where = options.projectId === undefined ? '' : options.projectId === null ? 'WHERE s.project_id IS NULL' : 'WHERE s.project_id = @projectId';
+    const where =
+      options.projectId === undefined
+        ? "WHERE s.kind = 'chat'"
+        : options.projectId === null
+          ? "WHERE s.kind = 'chat' AND s.project_id IS NULL"
+          : "WHERE s.kind = 'chat' AND s.project_id = @projectId";
     const rows = this.db
       .prepare(
         `SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
@@ -185,7 +194,7 @@ export class SessionsRepo {
     const rows = this.db
       .prepare(
         `SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
-         FROM sessions s WHERE s.parent_session_id = ? ORDER BY s.created_at`,
+         FROM sessions s WHERE s.parent_session_id = ? AND s.kind = 'chat' ORDER BY s.created_at`,
       )
       .all(parentId) as (SessionRow & { message_count: number })[];
     return rows.map((r) => ({ ...toSession(r), messageCount: r.message_count }));
@@ -194,8 +203,8 @@ export class SessionsRepo {
   latest(projectId: string | null): Session | null {
     const sql =
       projectId === null
-        ? 'SELECT * FROM sessions WHERE project_id IS NULL ORDER BY updated_at DESC LIMIT 1'
-        : 'SELECT * FROM sessions WHERE project_id = ? ORDER BY updated_at DESC LIMIT 1';
+        ? "SELECT * FROM sessions WHERE kind = 'chat' AND project_id IS NULL ORDER BY updated_at DESC LIMIT 1"
+        : "SELECT * FROM sessions WHERE kind = 'chat' AND project_id = ? ORDER BY updated_at DESC LIMIT 1";
     const row = (projectId === null ? this.db.prepare(sql).get() : this.db.prepare(sql).get(projectId)) as SessionRow | undefined;
     return row ? toSession(row) : null;
   }
@@ -242,6 +251,13 @@ export class SessionsRepo {
         )
         .run(child.id, id, lastSeq);
       this.db.prepare('UPDATE sessions SET parent_session_id = ?, forked_from_seq = ? WHERE id = ?').run(id, lastSeq, child.id);
+      // Summaries of the copied part still apply to the fork.
+      this.db
+        .prepare(
+          `INSERT INTO compactions (session_id, upto_seq, summary, tokens_before, model, created_at)
+           SELECT ?, upto_seq, summary, tokens_before, model, created_at FROM compactions WHERE session_id = ? AND upto_seq <= ?`,
+        )
+        .run(child.id, id, lastSeq);
       return this.get(child.id)!;
     })();
   }

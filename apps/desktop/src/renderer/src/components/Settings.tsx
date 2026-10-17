@@ -1,12 +1,89 @@
-import { Brain, Check, Cpu, KeyRound, Plug, RefreshCw, Shield, SlidersHorizontal, Star, Trash2, X } from 'lucide-react';
+import { Blocks, Brain, Check, Cpu, KeyRound, Plug, RefreshCw, Shield, SlidersHorizontal, Star, Terminal, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Memory } from '@khalid-agent/shared';
-import type { PermissionMode, ProviderPresetView, RuleAction, RuleSets } from '../../../shared/api';
+import type { CliStatus, ExtensionsView, PermissionMode, ProviderPresetView, RuleAction, RuleSets, UpdateStatus } from '../../../shared/api';
 import { useT, type MessageKey } from '../i18n';
 import { api, attempt, refreshDetail, refreshProviders, setUi, toast, useApp, type SettingsTab } from '../store';
 import { Badge, Button, Field, IconButton, Input, Segmented, Select, Spinner, cx, formatTokens, timeAgo } from './ui';
 
 // ---------------- General ----------------
+
+function UpdatesRow() {
+  const t = useT();
+  const [status, setStatus] = useState<UpdateStatus | null>(null);
+  useEffect(() => {
+    void api.call('app.update').then(setStatus);
+    return api.on('update:status', setStatus);
+  }, []);
+  if (!status) return null;
+  const label: Record<UpdateStatus['state'], string> = {
+    disabled: t('updatesDisabled'),
+    idle: t('updatesIdle'),
+    checking: t('updatesChecking'),
+    none: t('updatesNone'),
+    downloading: `${t('updatesDownloading')} ${status.version ?? ''} ${status.progress ? `(${status.progress}%)` : ''}`,
+    ready: `${t('updatesReady')} ${status.version ?? ''}`,
+    error: `${t('error')}: ${status.error ?? ''}`,
+  };
+  return (
+    <div className="flex items-center gap-3 rounded-xl border border-line p-4">
+      <RefreshCw size={16} className="shrink-0 text-muted" />
+      <div className="min-w-0 flex-1">
+        <div className="text-[13.5px] font-medium">{t('updates')}</div>
+        <div className={cx('text-[12.5px]', status.state === 'error' ? 'text-bad' : 'text-muted')} dir="auto">
+          {label[status.state]}
+        </div>
+      </div>
+      {status.state === 'ready' ? (
+        <Button variant="primary" onClick={() => void api.call('app.installUpdate')}>
+          {t('restartToUpdate')}
+        </Button>
+      ) : (
+        <Button
+          disabled={status.state === 'disabled' || status.state === 'checking' || status.state === 'downloading'}
+          onClick={() => void attempt(async () => setStatus(await api.call('app.checkUpdates')))}
+        >
+          {status.state === 'checking' ? <Spinner size={12} /> : null}
+          {t('checkUpdates')}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function CliRow() {
+  const t = useT();
+  const [status, setStatus] = useState<CliStatus | null>(null);
+  useEffect(() => {
+    void api.call('app.cliStatus').then(setStatus);
+  }, []);
+  if (!status?.supported) return null;
+  return (
+    <div className="flex items-center gap-3 rounded-xl border border-line p-4">
+      <Terminal size={16} className="shrink-0 text-muted" />
+      <div className="min-w-0 flex-1">
+        <div className="text-[13.5px] font-medium">{t('cliTitle')}</div>
+        <div className="text-[12.5px] text-muted">{status.current ? t('cliInstalled') : status.installed ? t('cliOther') : t('cliHint')}</div>
+        {status.installed && <div className="ltr-block mt-0.5 truncate font-mono text-[11.5px] text-muted">{status.path}</div>}
+      </div>
+      {status.current ? (
+        <Button onClick={() => void attempt(async () => setStatus(await api.call('app.uninstallCli')))}>{t('remove')}</Button>
+      ) : (
+        <Button
+          variant="primary"
+          onClick={() =>
+            void attempt(async () => {
+              setStatus(await api.call('app.installCli'));
+              toast(t('cliDone'));
+            })
+          }
+        >
+          {t('cliInstall')}
+        </Button>
+      )}
+    </div>
+  );
+}
 
 function General() {
   const t = useT();
@@ -47,6 +124,8 @@ function General() {
           <p className="pt-1 text-[12px] text-muted">{t('sharedWithCli')}</p>
         </div>
       )}
+      <UpdatesRow />
+      <CliRow />
     </div>
   );
 }
@@ -543,6 +622,158 @@ function MemoryTab() {
   );
 }
 
+// ---------------- Extensions ----------------
+
+function Extensions() {
+  const t = useT();
+  const projectId = useApp((s) => s.activeProjectId);
+  const [view, setView] = useState<ExtensionsView | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [name, setName] = useState('');
+  const [kind, setKind] = useState<'command' | 'url'>('command');
+  const [target, setTarget] = useState('');
+  const [scope, setScope] = useState<'project' | 'global'>('project');
+
+  const load = async () => {
+    if (!projectId) return;
+    setLoading(true);
+    try {
+      setView(await api.call('extensions.get', projectId));
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => {
+    void attempt(load);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
+
+  if (!projectId) return <p className="text-muted">{t('openProjectFirst')}</p>;
+
+  const add = async () => {
+    // "npx -y pkg ." → command + args (quoted parts kept together).
+    const parts = target.match(/"[^"]*"|'[^']*'|\S+/g)?.map((p) => p.replace(/^["']|["']$/g, '')) ?? [];
+    const config = kind === 'url' ? { url: target.trim() } : { command: parts[0] ?? '', args: parts.slice(1) };
+    await api.call('extensions.addMcp', scope, name.trim(), config, projectId);
+    setName('');
+    setTarget('');
+    await load();
+  };
+
+  const stateBadge = (state: string) =>
+    state === 'connected' ? <Badge tone="ok">{t('connected')}</Badge> : state === 'untrusted' ? <Badge tone="warn">{t('untrusted')}</Badge> : <Badge tone={state === 'error' ? 'bad' : 'muted'}>{state}</Badge>;
+
+  return (
+    <div className="space-y-5">
+      <p className="text-[13px] text-muted">{t('extensionsIntro')}</p>
+
+      <Section title={t('mcpServers')} note={loading ? '…' : undefined}>
+        {view && view.mcp.length === 0 && <p className="text-[12.5px] text-muted">{t('noMcp')}</p>}
+        <ul className="space-y-2">
+          {view?.mcp.map((s) => (
+            <li key={`${s.scope}:${s.name}`} className="rounded-lg border border-line px-3 py-2">
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[13px] font-semibold" dir="ltr">{s.name}</span>
+                {stateBadge(s.state)}
+                <Badge>{s.scope}</Badge>
+                <span className="ltr-block min-w-0 flex-1 truncate font-mono text-[12px] text-muted">{s.target}</span>
+                {s.scope !== 'project-file' && (
+                  <IconButton
+                    label={t('remove')}
+                    className="size-7"
+                    onClick={() => void attempt(async () => (await api.call('extensions.removeMcp', s.scope as 'project' | 'global', s.name, projectId), await load()))}
+                  >
+                    <Trash2 size={13} />
+                  </IconButton>
+                )}
+              </div>
+              {s.tools.length > 0 && <div className="ltr-block mt-1 font-mono text-[11.5px] text-muted">{s.tools.join(' · ')}</div>}
+              {s.error && <div className="mt-1 text-[12px] text-bad" dir="auto">{s.error}</div>}
+            </li>
+          ))}
+        </ul>
+        <form
+          className="mt-3 flex flex-wrap gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (name.trim() && target.trim()) void attempt(add);
+          }}
+        >
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('name')} dir="ltr" className="w-36" />
+          <Select value={kind} onChange={(e) => setKind(e.target.value as 'command' | 'url')}>
+            <option value="command">{t('mcpCommand')}</option>
+            <option value="url">{t('mcpUrl')}</option>
+          </Select>
+          <Input
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+            placeholder={kind === 'url' ? 'https://example.com/mcp' : 'npx -y @modelcontextprotocol/server-filesystem .'}
+            dir="ltr"
+            className="min-w-64 flex-1 font-mono"
+          />
+          <Select value={scope} onChange={(e) => setScope(e.target.value as 'project' | 'global')}>
+            <option value="project">{t('scopeProject')}</option>
+            <option value="global">{t('scopeGlobal')}</option>
+          </Select>
+          <Button variant="primary" type="submit" disabled={!name.trim() || !target.trim()}>
+            {t('add')}
+          </Button>
+        </form>
+      </Section>
+
+      {view && view.shared.length > 0 && (
+        <Section title={t('sharedTitle')}>
+          <p className="mb-2 text-[12.5px] text-warn">{t('sharedHint')}</p>
+          <ul className="space-y-1.5">
+            {view.shared.map((i) => (
+              <li key={i.fingerprint} className="flex items-center gap-2 text-[12.5px]">
+                <Badge tone={i.trusted ? 'ok' : 'warn'}>{i.kind === 'mcp' ? 'MCP' : i.label}</Badge>
+                {i.kind === 'mcp' && <span className="font-mono font-semibold">{i.label}</span>}
+                <code className="ltr-block min-w-0 flex-1 truncate font-mono text-muted">{i.detail}</code>
+                {!i.trusted && (
+                  <Button size="sm" onClick={() => void attempt(async () => (await api.call('extensions.trust', projectId, [i.fingerprint]), await load()))}>
+                    <Shield size={12} />
+                    {t('trust')}
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+
+      <Section title={t('skillsTitle')}>
+        {view && view.skills.length === 0 && <p className="ltr-block text-[12.5px] text-muted">{t('noSkills')}</p>}
+        <ul className="space-y-1">
+          {view?.skills.map((s) => (
+            <li key={s.name} className="flex items-center gap-2 text-[13px]" title={s.path}>
+              <code className="font-mono text-accent">/{s.name}</code>
+              <Badge>{s.scope}</Badge>
+              <span className="min-w-0 flex-1 truncate text-muted" dir="auto">
+                {s.description}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </Section>
+
+      <Section title={t('hooksTitle')}>
+        {view && view.hooks.length === 0 && <p className="ltr-block text-[12.5px] text-muted">{t('noHooks')}</p>}
+        <ul className="space-y-1">
+          {view?.hooks.map((h, i) => (
+            <li key={i} className="flex items-center gap-2 text-[12.5px]">
+              <Badge tone="accent">{h.event}</Badge>
+              <code className="font-mono text-muted">{h.matcher}</code>
+              {!h.trusted && <Badge tone="warn">{t('untrusted')}</Badge>}
+              <code className="ltr-block min-w-0 flex-1 truncate font-mono">{h.command}</code>
+            </li>
+          ))}
+        </ul>
+      </Section>
+    </div>
+  );
+}
+
 // ---------------- Shell ----------------
 
 const TABS: { id: SettingsTab; label: MessageKey; icon: ReactNode }[] = [
@@ -551,6 +782,7 @@ const TABS: { id: SettingsTab; label: MessageKey; icon: ReactNode }[] = [
   { id: 'models', label: 'models', icon: <Cpu size={15} /> },
   { id: 'permissions', label: 'permissions', icon: <Shield size={15} /> },
   { id: 'memory', label: 'memory', icon: <Brain size={15} /> },
+  { id: 'extensions', label: 'extensions', icon: <Blocks size={15} /> },
 ];
 
 export function Settings({ tab }: { tab: SettingsTab }) {
@@ -592,6 +824,7 @@ export function Settings({ tab }: { tab: SettingsTab }) {
             {tab === 'models' && <Models />}
             {tab === 'permissions' && <Permissions />}
             {tab === 'memory' && <MemoryTab />}
+            {tab === 'extensions' && <Extensions />}
           </div>
         </div>
       </div>

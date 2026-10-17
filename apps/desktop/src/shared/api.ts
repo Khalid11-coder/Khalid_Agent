@@ -25,7 +25,48 @@ export type ChatEventPayload =
   | { type: 'step_start'; step: number }
   | { type: 'tool_mode_fallback'; reason: string }
   | { type: 'tool_start'; call: ToolCall; toolName: string; summary: string }
-  | { type: 'tool_end'; call: ToolCall; toolName: string; summary: string; result: ToolResultView; durationMs: number };
+  | { type: 'tool_end'; call: ToolCall; toolName: string; summary: string; result: ToolResultView; durationMs: number }
+  | { type: 'compaction_start'; reason: string; messages: number; tokensBefore: number }
+  | { type: 'compaction_end'; reason: string; uptoSeq: number; tokensBefore: number; tokensAfter: number }
+  | { type: 'compaction_failed'; error: string }
+  | { type: 'subagent'; callId: string; sessionId: string; event: ChatEventPayload }
+  | { type: 'hook'; run: { event: string; command: string; exitCode: number | null; blocking: boolean; output: string; timedOut: boolean } }
+  | { type: 'mcp_error'; server: string; error: string };
+
+export interface CompactionView {
+  uptoSeq: number;
+  summary: string;
+  tokensBefore: number | null;
+  createdAt: number;
+}
+
+export interface ExtensionsView {
+  mcp: { name: string; scope: string; trusted: boolean; state: string; tools: string[]; error?: string; target: string }[];
+  skills: { name: string; description: string; scope: string; path: string }[];
+  hooks: { event: string; matcher: string; command: string; scope: string; trusted: boolean }[];
+  /** Entries from .khalid/settings.json, which run only once trusted. */
+  shared: { kind: 'mcp' | 'hook'; label: string; fingerprint: string; trusted: boolean; detail: string }[];
+}
+
+export interface UpdateStatus {
+  /** disabled: dev build, or built without an update URL. */
+  state: 'disabled' | 'idle' | 'checking' | 'none' | 'downloading' | 'ready' | 'error';
+  current: string;
+  version?: string;
+  progress?: number;
+  error?: string;
+}
+
+export interface CliStatus {
+  /** This build can install the ka command (Windows, CLI bundled). */
+  supported: boolean;
+  installed: boolean;
+  /** Installed and pointing at this copy of the app. */
+  current: boolean;
+  path: string;
+}
+
+export type McpServerInput = { command: string; args?: string[]; env?: Record<string, string> } | { url: string; headers?: Record<string, string> };
 
 export interface TurnSummary {
   finishReason: string;
@@ -58,6 +99,7 @@ export interface MainEvents {
   'chat:approval-cancelled': { id: string };
   'chat:done': { sessionId: string; result?: TurnSummary; error?: string };
   'session:updated': { sessionId: string };
+  'update:status': UpdateStatus;
 }
 
 export interface AppInfo {
@@ -150,6 +192,7 @@ export interface SessionDetail {
   toolMode: 'native' | 'xml' | null;
   running: boolean;
   cwd: string;
+  compactions: CompactionView[];
 }
 
 export interface SessionNodeView {
@@ -190,6 +233,12 @@ export interface ApiMethods {
   'app.pickFolder': () => string | null;
   'app.openExternal': (url: string) => void;
   'app.reveal': (path: string) => void;
+  'app.update': () => UpdateStatus;
+  'app.checkUpdates': () => UpdateStatus;
+  'app.installUpdate': () => void;
+  'app.cliStatus': () => CliStatus;
+  'app.installCli': () => CliStatus;
+  'app.uninstallCli': () => CliStatus;
 
   'providers.list': () => ProviderView[];
   'providers.presets': () => ProviderPresetView[];
@@ -222,6 +271,13 @@ export interface ApiMethods {
   'sessions.rewind': (id: string, turnSeq: number, options: { files: boolean; conversation: boolean }) => RewindView;
   'sessions.search': (query: string) => SearchHitView[];
   'sessions.exportMarkdown': (id: string) => string;
+  /** Summarize older messages now. false when there was nothing to compact. */
+  'sessions.compact': (id: string) => boolean;
+
+  'extensions.get': (projectId: string) => ExtensionsView;
+  'extensions.addMcp': (scope: 'project' | 'global', name: string, config: McpServerInput, projectId?: string) => void;
+  'extensions.removeMcp': (scope: 'project' | 'global', name: string, projectId?: string) => boolean;
+  'extensions.trust': (projectId: string, fingerprints: string[]) => void;
 
   'chat.send': (sessionId: string, text: string, options: { mode: PermissionMode; tools: boolean }) => void;
   'chat.stop': (sessionId: string) => void;
@@ -246,4 +302,4 @@ export interface Bridge {
 }
 
 export const API_CHANNEL = 'ka:call';
-export const EVENT_NAMES: (keyof MainEvents)[] = ['chat:event', 'chat:approval', 'chat:approval-cancelled', 'chat:done', 'session:updated'];
+export const EVENT_NAMES: (keyof MainEvents)[] = ['chat:event', 'chat:approval', 'chat:approval-cancelled', 'chat:done', 'session:updated', 'update:status'];

@@ -4,29 +4,35 @@
   "private": true,
   "type": "module",
   "description": "Khalid_Agent desktop app (Electron + React)",
-  "main": "out/main/index.js",
+  "main": "out/main/index.cjs",
   "scripts": {
     "native": "node scripts/native.mjs",
     "dev": "node scripts/native.mjs --if-missing && electron-vite dev",
     "build": "electron-vite build",
     "start": "node scripts/native.mjs --if-missing && electron-vite preview",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "dist": "node scripts/native.mjs --if-missing && node scripts/bundle-cli.mjs && electron-vite build && electron-builder --win --config electron-builder.config.cjs",
+    "dist:dir": "node scripts/native.mjs --if-missing && node scripts/bundle-cli.mjs && electron-vite build && electron-builder --win --dir --config electron-builder.config.cjs",
+    "icon": "electron scripts/make-icon.cjs",
+    "bundle-cli": "node scripts/bundle-cli.mjs"
   },
-  "dependencies": {
+  "dependencies": {},
+  "devDependencies": {
     "@khalid-agent/core": "workspace:*",
     "@khalid-agent/providers": "workspace:*",
     "@khalid-agent/shared": "workspace:*",
     "@khalid-agent/storage": "workspace:*",
-    "@khalid-agent/tools": "workspace:*"
-  },
-  "devDependencies": {
+    "@khalid-agent/tools": "workspace:*",
     "@tailwindcss/vite": "4.3.3",
     "@types/node": "^24.3.0",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "5.2.0",
     "electron": "42.11.10",
+    "electron-builder": "26.17.0",
+    "electron-updater": "6.8.10",
     "electron-vite": "5.0.0",
+    "esbuild": "0.28.2",
     "highlight.js": "11.12.0",
     "lucide-react": "1.49.0",
     "react": "19.3.0",
@@ -38,5 +44,8 @@
     "typescript": "^5.9.2",
     "vite": "7.3.6",
     "zustand": "5.0.15"
-  }
+  },
+  "productName": "Khalid_Agent",
+  "author": "Khalid",
+  "homepage": "https://github.com/"
 }

@@ -46,7 +46,7 @@ export interface Evaluation {
   scope?: RuleScope;
 }
 
-const RULE_RE = /^\s*([A-Za-z_*][\w-]*)\s*(?:\(([\s\S]*)\))?\s*$/;
+const RULE_RE = /^\s*([A-Za-z_*][\w*-]*)\s*(?:\(([\s\S]*)\))?\s*$/;
 
 export function parseRule(raw: string): ParsedRule {
   const m = RULE_RE.exec(raw);
@@ -56,7 +56,12 @@ export function parseRule(raw: string): ParsedRule {
   return { raw: raw.trim(), target: m[1]!.toLowerCase(), pattern: pattern ?? null };
 }
 
-const targets = (rule: ParsedRule, tool: Tool) => rule.target === '*' || rule.target === tool.name || rule.target === tool.risk;
+/** A target is a tool name, a risk group, `*`, or a name glob such as `mcp__github__*`. */
+function targets(rule: ParsedRule, tool: Tool): boolean {
+  const name = tool.name.toLowerCase();
+  if (rule.target === '*' || rule.target === name || rule.target === tool.risk) return true;
+  return rule.target.includes('*') && wildcard(rule.target).test(name);
+}
 
 /**
  * Splits a shell command into the commands it runs, on `&&`, `||`, `;`, `|`, `&` and newlines outside quotes.

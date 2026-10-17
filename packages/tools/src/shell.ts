@@ -35,7 +35,10 @@ function shellArgs(shell: ShellInfo, command: string): string[] {
         '-ExecutionPolicy',
         'Bypass',
         '-Command',
-        `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${command}`,
+        // -Command collapses a native program's exit code to 0/1; hand the real one back explicitly.
+        // (A newline, not ";", so a trailing "# comment" in the command cannot swallow it.)
+        `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${command}\n` +
+          '$__kaOk = $?; if ($LASTEXITCODE) { exit $LASTEXITCODE }; if (-not $__kaOk) { exit 1 }',
       ];
     case 'cmd':
       return ['/d', '/s', '/c', command];
@@ -87,22 +90,37 @@ export interface CommandResult {
   durationMs: number;
 }
 
-export function runCommand(command: string, options: { cwd: string; timeoutMs: number; signal: AbortSignal; shell?: ShellInfo }): Promise<CommandResult> {
+export interface RunCommandOptions {
+  cwd: string;
+  timeoutMs: number;
+  signal: AbortSignal;
+  shell?: ShellInfo;
+  /** Extra environment variables. */
+  env?: Record<string, string>;
+  /** Written to the command's stdin (otherwise stdin is closed). */
+  input?: string;
+}
+
+export function runCommand(command: string, options: RunCommandOptions): Promise<CommandResult> {
   const shell = options.shell ?? detectShell();
   const started = Date.now();
   return new Promise((resolve, reject) => {
     const child = spawn(shell.file, shellArgs(shell, command), {
       cwd: options.cwd,
-      env: { ...process.env, PAGER: 'cat', GIT_PAGER: 'cat', GIT_TERMINAL_PROMPT: '0', NO_COLOR: '1', FORCE_COLOR: '0' },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PAGER: 'cat', GIT_PAGER: 'cat', GIT_TERMINAL_PROMPT: '0', NO_COLOR: '1', FORCE_COLOR: '0', ...options.env },
+      stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32',
     });
+    if (options.input !== undefined && child.stdin) {
+      child.stdin.on('error', () => {}); // the command may exit without reading
+      child.stdin.end(options.input);
+    }
     const buffer = new OutputBuffer();
     let timedOut = false;
     let aborted = false;
-    child.stdout.setEncoding('utf8').on('data', (d: string) => buffer.push(d));
-    child.stderr.setEncoding('utf8').on('data', (d: string) => buffer.push(d));
+    child.stdout!.setEncoding('utf8').on('data', (d: string) => buffer.push(d));
+    child.stderr!.setEncoding('utf8').on('data', (d: string) => buffer.push(d));
 
     const stop = () => child.pid !== undefined && killTree(child.pid);
     const timer = setTimeout(() => {

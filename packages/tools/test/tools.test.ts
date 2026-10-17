@@ -142,6 +142,11 @@ describe('run_command', () => {
     const bad = await runCommandTool.run({ command: 'exit 3' }, ctx);
     expect(bad.output).toContain('Exit code: 3');
     expect(bad.isError).toBe(true);
+    // A native program's own exit code survives the shell (PowerShell -Command would turn it into 1).
+    const native = await runCommandTool.run({ command: `node -e "process.exit(7)"` }, ctx);
+    expect(native.output).toContain('Exit code: 7');
+    const comment = await runCommandTool.run({ command: 'echo ok # trailing comment' }, ctx);
+    expect(comment.output).toContain('Exit code: 0');
   }, 30_000);
 
   it('kills commands on timeout and abort', async () => {

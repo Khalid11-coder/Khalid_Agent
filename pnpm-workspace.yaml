@@ -7,3 +7,4 @@ allowBuilds:
   better-sqlite3: true
   esbuild: true
   electron: true
+  electron-winstaller: false # Squirrel installer; we build with NSIS

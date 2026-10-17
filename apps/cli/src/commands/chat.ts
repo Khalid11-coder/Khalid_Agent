@@ -3,6 +3,7 @@ import { createInterface, type Interface } from 'node:readline';
 import type { Command } from 'commander';
 import {
   Conversation,
+  loadSkills,
   type ApprovalDecision,
   type ApprovalRequest,
   type KhalidAgent,
@@ -16,6 +17,7 @@ import { getAgent } from '../context.js';
 import { isInteractive, pickModel } from '../input.js';
 import { TurnRenderer, colorDiff, formatTodos } from '../render.js';
 import { c, fail, formatCost, formatDuration, formatTokens, info, out, shortId, success, truncate, warn, write } from '../ui.js';
+import { printHooks, printMcpStatus, printSkills, untrustedShared } from './extensions.js';
 import { addMemory, forgetMemory, printMemories } from './memory.js';
 import { printPermissions } from './permissions.js';
 import { printSessionList, printSessionTree, printTranscript } from './sessions.js';
@@ -157,6 +159,10 @@ ${c.bold('Commands')}
   /undo                  undo the last turn (file changes and conversation)
   /rewind [n]            go back to before turn n: files, conversation, or both
   /permissions           rules that allow, ask or deny tool calls
+  /compact               summarize older messages to free up context
+  /skills                saved instructions; run one with /<name> [arguments]
+  /mcp                   MCP servers and their tools
+  /hooks                 shell commands that run on agent events
   /new                   start a new session
   /sessions              recent sessions in this project
   /resume <id>           switch to a saved session
@@ -229,6 +235,8 @@ class ChatRepl {
     out(c.dim(`${this.convo.cwd}  ·  session ${shortId(this.convo.id)}${resumed ? ' (resumed)' : ''}`));
     out(c.dim('/help for commands · /undo reverts the last turn · Ctrl+C stops a reply · Ctrl+C on an empty line exits'));
     for (const w of this.convo.permissionWarnings()) warn(`Permission rules: ${w}`);
+    const untrusted = untrustedShared(this.convo.cwd);
+    if (untrusted) warn(`This project's .khalid/settings.json has ${untrusted} MCP server(s)/hook(s) that will not run until you trust them: ka trust`);
     out();
     if (resumed) printTranscript(this.convo.history(), 6);
   }
@@ -428,6 +436,22 @@ class ChatRepl {
         case 'perms':
           printPermissions(this.convo.cwd, this.convo.sessionRules);
           break;
+        case 'compact': {
+          const renderer = new TurnRenderer();
+          const result = await this.convo.compact({ onEvent: renderer.onEvent, reason: 'manual' });
+          renderer.finish();
+          if (!result) out('Nothing to compact yet.');
+          break;
+        }
+        case 'skills':
+          printSkills(this.convo.cwd);
+          break;
+        case 'mcp':
+          await printMcpStatus(this.convo.cwd);
+          break;
+        case 'hooks':
+          printHooks(this.convo.cwd);
+          break;
         case 'todos':
           out(formatTodos(this.convo.todos));
           break;
@@ -523,6 +547,8 @@ class ChatRepl {
           write('\x1b[2J\x1b[H');
           break;
         default:
+          // /<skill> [arguments] is sent to the agent, which expands it.
+          if (loadSkills(this.agent.dataDir, this.convo.cwd).some((s) => s.name === name.toLowerCase())) return void (await this.turn(line));
           warn(`Unknown command /${name} — try /help`);
       }
     } catch (err) {
@@ -556,10 +582,13 @@ async function printOnce(convo: Conversation, prompt: string, mode: PermissionMo
         if (e.type === 'text') {
           write(e.delta);
           lineOpen = !e.delta.endsWith('\n');
-        } else if (e.type === 'tool_start') {
+        } else if (e.type === 'tool_start' || (e.type === 'subagent' && e.event.type === 'tool_start')) {
           if (lineOpen) write('\n');
           lineOpen = false;
-          process.stderr.write(c.dim(`⚙ ${e.toolName} ${e.summary}\n`));
+          const t = e.type === 'subagent' ? (e.event.type === 'tool_start' ? e.event : null) : e;
+          if (t) process.stderr.write(c.dim(`${e.type === 'subagent' ? '  │ ' : ''}⚙ ${t.toolName} ${t.summary}\n`));
+        } else if (e.type === 'compaction_end') {
+          process.stderr.write(c.dim('↻ context compacted\n'));
         }
       },
     });

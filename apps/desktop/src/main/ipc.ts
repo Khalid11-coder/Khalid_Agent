@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import {
   cleanMemory,
+  loadSkills,
   formatModelRef,
   readProjectRulesFile,
   sessionToMarkdown,
@@ -27,6 +28,8 @@ import {
   type UiSettings,
 } from '../shared/api.js';
 import { ChatManager } from './chat-manager.js';
+import { cliStatus, installCli, uninstallCli } from './cli-install.js';
+import { Updater } from './updater.js';
 
 type Handlers = { [K in ApiMethod]: (...args: Parameters<ApiMethods[K]>) => ReturnType<ApiMethods[K]> | Promise<ReturnType<ApiMethods[K]>> };
 
@@ -39,7 +42,7 @@ const allRules = (r: PermissionRules | undefined): Record<RuleAction, string[]> 
   deny: [...(r?.deny ?? [])],
 });
 
-export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow | null): ChatManager {
+export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow | null, nativeBinding: string): ChatManager {
   const { store, providers, permissions } = agent;
 
   const emit = <E extends keyof MainEvents>(event: E, payload: MainEvents[E]) => {
@@ -47,6 +50,7 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
     if (win && !win.isDestroyed()) win.webContents.send(event, payload);
   };
   const chat = new ChatManager(agent, emit);
+  const updater = new Updater((status) => emit('update:status', status));
 
   const providerView = (p: ProviderConfig): ProviderView => ({
     id: p.id,
@@ -98,6 +102,7 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
       toolMode,
       running: chat.isRunning(convo.id),
       cwd: convo.cwd,
+      compactions: convo.compactions().map((c) => ({ uptoSeq: c.uptoSeq, summary: c.summary, tokensBefore: c.tokensBefore, createdAt: c.createdAt })),
     };
   };
 
@@ -121,6 +126,12 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
       if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     },
     'app.reveal': (path) => shell.showItemInFolder(path),
+    'app.update': () => updater.get(),
+    'app.checkUpdates': () => updater.check(),
+    'app.installUpdate': () => updater.install(),
+    'app.cliStatus': () => cliStatus(nativeBinding),
+    'app.installCli': () => installCli(nativeBinding),
+    'app.uninstallCli': () => uninstallCli(nativeBinding),
 
     'providers.list': () => providers.list().map(providerView),
     'providers.presets': () => PROVIDER_PRESETS.map((p) => ({ ...p })),
@@ -186,6 +197,37 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
       const convo = chat.get(id);
       return sessionToMarkdown(convo.session, convo.history());
     },
+
+    'sessions.compact': async (id) => {
+      if (chat.isRunning(id)) throw new Error('Stop the session before compacting.');
+      return (await chat.get(id).compact({ reason: 'manual' })) !== null;
+    },
+
+    'extensions.get': async (projectId) => {
+      const project = store.projects.get(projectId);
+      if (!project) throw new Error('Project not found');
+      const servers = agent.extensions.mcpServers(project);
+      const status = await agent.mcp.status(servers);
+      return {
+        mcp: servers.map((s, i) => ({
+          name: s.name,
+          scope: s.scope,
+          trusted: s.trusted,
+          state: status[i]!.state,
+          tools: status[i]!.tools,
+          error: status[i]!.error,
+          target: 'command' in s.config ? [s.config.command, ...(s.config.args ?? [])].join(' ') : s.config.url,
+        })),
+        skills: loadSkills(agent.dataDir, project.path).map((s) => ({ name: s.name, description: s.description, scope: s.scope, path: s.path })),
+        hooks: agent.extensions
+          .hooks(project)
+          .map((h) => ({ event: h.event, matcher: h.hook.matcher ?? '*', command: h.hook.command, scope: h.scope, trusted: h.trusted })),
+        shared: agent.extensions.sharedItems(project),
+      };
+    },
+    'extensions.addMcp': (scope, name, config, projectId) => agent.extensions.addMcpServer(scope, name, config, projectId),
+    'extensions.removeMcp': (scope, name, projectId) => agent.extensions.removeMcpServer(scope, name, projectId),
+    'extensions.trust': (projectId, fingerprints) => agent.extensions.trust(projectId, fingerprints),
 
     'chat.send': (sessionId, text, options) => chat.send(sessionId, text, options),
     'chat.stop': (sessionId) => chat.stop(sessionId),

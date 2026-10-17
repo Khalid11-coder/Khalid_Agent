@@ -19,6 +19,8 @@ export interface ToolContext {
   state: ToolState;
   /** Called with the absolute path before a tool changes or creates a file (used for checkpoints). */
   beforeWrite?: (absPath: string) => void | Promise<void>;
+  /** Id of the tool call being run (lets tools such as sub-agents report progress for it). */
+  callId?: string;
 }
 
 /** What permission rules match against: a file path, or a shell command. */

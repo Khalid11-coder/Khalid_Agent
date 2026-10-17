@@ -1,4 +1,4 @@
-import { ArrowUp, ClipboardCopy, GitBranch, GitFork, ListTodo, MoreHorizontal, Sparkles, Square, Trash2, Undo2, Wrench } from 'lucide-react';
+import { ArrowUp, ClipboardCopy, GitBranch, Layers, GitFork, ListTodo, MoreHorizontal, Sparkles, Square, Trash2, Undo2, Wrench } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PermissionMode, RewindView, SessionNodeView } from '../../../shared/api';
 import { useT } from '../i18n';
@@ -143,6 +143,11 @@ function Header({ onTree }: { onTree: () => void }) {
               })}
               {menuItem(<GitFork size={14} />, t('fork'), async () => adoptDetail(await api.call('sessions.fork', id)))}
               {menuItem(<GitBranch size={14} />, t('tree'), onTree)}
+              {menuItem(<Layers size={14} />, t('compactNow'), async () => {
+                const done = await api.call('sessions.compact', id);
+                await refreshDetail(id);
+                toast(done ? t('compactedHere') : t('nothingToCompact'));
+              })}
               {menuItem(<ClipboardCopy size={14} />, t('exportMd'), async () => {
                 await navigator.clipboard.writeText(await api.call('sessions.exportMarkdown', id));
                 toast(t('copied'));

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { openDatabase, type Db, type OpenOptions } from './db.js';
 import { ModelsRepo, ProvidersRepo } from './providers.js';
 import { MessagesRepo, ProjectsRepo, SessionsRepo, SettingsRepo } from './sessions.js';
+import { CompactionsRepo } from './compactions.js';
 import { MemoriesRepo } from './memories.js';
 import { SnapshotsRepo } from './snapshots.js';
 
@@ -13,6 +14,7 @@ export * from './sessions.js';
 export * from './secrets.js';
 export * from './snapshots.js';
 export * from './memories.js';
+export * from './compactions.js';
 
 /** `KHALID_AGENT_HOME`, or `~/.khalid_agent`. Holds the database and the local secret key. */
 export function defaultDataDir(): string {
@@ -29,6 +31,7 @@ export interface Store {
   settings: SettingsRepo;
   snapshots: SnapshotsRepo;
   memories: MemoriesRepo;
+  compactions: CompactionsRepo;
   close(): void;
 }
 
@@ -44,6 +47,7 @@ export function openStore(file: string, options: OpenOptions = {}): Store {
     settings: new SettingsRepo(db),
     snapshots: new SnapshotsRepo(db),
     memories: new MemoriesRepo(db),
+    compactions: new CompactionsRepo(db),
     close: () => db.close(),
   };
 }

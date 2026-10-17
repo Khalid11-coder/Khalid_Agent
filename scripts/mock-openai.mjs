@@ -18,6 +18,8 @@ const MODELS = [
   { id: 'mock-reasoner', object: 'model', owned_by: 'khalid-agent', context_length: 65536, supported_parameters: ['reasoning', 'tools'] },
   { id: 'mock-tools', object: 'model', owned_by: 'khalid-agent', supported_parameters: ['tools'] },
   { id: 'mock-xml', object: 'model', owned_by: 'khalid-agent' },
+  // Like mock-tools, with a tiny context: requests over ~6000 characters fail like a real overflow.
+  { id: 'mock-small', object: 'model', owned_by: 'khalid-agent', context_length: 900, supported_parameters: ['tools'] },
 ];
 
 const textOf = (m) =>
@@ -82,13 +84,21 @@ export function startMockServer(options = {}) {
     let calls = [];
 
     const isTitleRequest = messages[0]?.role === 'system' && textOf(messages[0]).includes('short title');
-    if (isTitleRequest) {
+    const isSummaryRequest = messages[0]?.role === 'system' && textOf(messages[0]).includes('compress conversations');
+    if (model === 'mock-small' && !isSummaryRequest && JSON.stringify(messages).length > 6000) {
+      return json(400, { error: { message: "This model's maximum context length is 900 tokens. Please reduce the length of the messages.", type: 'invalid_request_error' } });
+    }
+    const toolsModel = model === 'mock-tools' || model === 'mock-small';
+    if (isSummaryRequest) {
+      const merged = userText.includes('Summary of the conversation before this part') ? ' (merged with the previous summary)' : '';
+      text = `## Goal\nThe user is testing Khalid_Agent.${merged}\n## Latest request\n${short(userText.split('\n').slice(-1)[0] ?? '')}`;
+    } else if (isTitleRequest) {
       // Quoted with a trailing period, so callers must clean it up.
       const words = userText.replace(/^User:\s*/, '').split('\n')[0].split(/\s+/).slice(0, 3).join(' ');
       text = `"${words} chat."`;
-    } else if (model === 'mock-tools' && last?.role === 'tool') {
+    } else if (toolsModel && last?.role === 'tool') {
       text = `Done: ${short(textOf(last))}`;
-    } else if (model === 'mock-tools' && hasTools) {
+    } else if (toolsModel && hasTools) {
       calls = directives(userText);
       if (calls.length === 0) calls = [{ name: body.tools[0].function.name, args: '{"path":"README.md"}' }];
     } else if (model === 'mock-xml' && last?.role === 'user' && userText.includes('<tool_result')) {
