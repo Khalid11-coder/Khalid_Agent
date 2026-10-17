@@ -1,14 +1,46 @@
+# Dependencies
 node_modules/
+.pnpm-store/
+
+# Build output
 dist/
+out/
 *.tsbuildinfo
+coverage/
+
+# Desktop app: fetched native binaries, bundled CLI and installers (rebuilt by `pnpm dist`)
+apps/desktop/native/
+apps/desktop/cli-bundle/
+apps/desktop/release/
+
+# Local test data (KHALID_AGENT_HOME and demo projects)
+.dev/
+
+# Secrets and local configuration
 .env
 .env.*
+!.env.example
+*.pem
+*.key
+
+# Databases (sessions and settings live in the user's home, never in the repo)
 *.db
 *.db-wal
 *.db-shm
+*.sqlite
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Editors and tools
+.vscode/
+.idea/
+*.swp
+.claude/settings.local.json
+
+# OS files
 .DS_Store
-out/
-apps/desktop/native/
-.dev/
-apps/desktop/release/
-apps/desktop/cli-bundle/
+Thumbs.db
+desktop.ini
