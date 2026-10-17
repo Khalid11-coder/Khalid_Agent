@@ -71,7 +71,7 @@ pnpm --filter @khalid-agent/desktop dist:dir # → apps/desktop/release/win-unpa
 
 - The main process is **bundled into one file**: workspace packages, the MCP SDK, the SQLite library code and the updater. The installed app therefore needs no `node_modules`; only the SQLite native binding (`resources/native/`) and the bundled CLI (`resources/cli/ka.mjs`) sit beside it.
 - The installer is per-user (no admin rights), offers Arabic and English, and lets you choose the folder. Uninstalling keeps your chats and keys in `~/.khalid_agent`.
-- The app icon is generated from SVG by `pnpm --filter @khalid-agent/desktop icon` (→ `build/icon.png`).
+- The app icon comes from `build/icon-source.jpg` (or `.png`): `pnpm --filter @khalid-agent/desktop icon` cuts out the dark background and writes `build/icon.png` and the in-app logo.
 - **Code signing:** the build is unsigned, so Windows SmartScreen will warn on first run ("More info → Run anyway"). To sign it, set `CSC_LINK` (a `.pfx` file) and `CSC_KEY_PASSWORD` before `dist`; electron-builder signs automatically.
 
 ### التحديث التلقائي · Auto-update

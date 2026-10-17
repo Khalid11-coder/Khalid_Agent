@@ -5,6 +5,7 @@ import type { SearchHitView } from '../../../shared/api';
 import { useT } from '../i18n';
 import { api, attempt, deleteSession, newChat, openFolder, openSession, renameSession, selectProject, setUi, useApp } from '../store';
 import { IconButton, cx, timeAgo } from './ui';
+import logo from '../assets/logo.png';
 
 function SearchResults({ hits, onPick }: { hits: SearchHitView[]; onPick: () => void }) {
   const t = useT();
@@ -145,7 +146,7 @@ export function Sidebar() {
   return (
     <aside className="flex w-72 shrink-0 flex-col border-e border-line bg-panel">
       <div className="flex h-14 items-center gap-2.5 border-b border-line px-4">
-        <div className="flex size-7 items-center justify-center rounded-lg bg-accent text-[13px] font-bold text-white">K</div>
+        <img src={logo} alt="" className="size-8 shrink-0" draggable={false} />
         <span className="text-[15px] font-semibold tracking-tight" dir="ltr">
           Khalid_Agent
         </span>

@@ -7,6 +7,7 @@ import { Sidebar } from './components/Sidebar';
 import { Button, Spinner, cx } from './components/ui';
 import { useT } from './i18n';
 import { boot, openFolder, subscribe, useApp } from './store';
+import logo from './assets/logo.png';
 
 function useDocumentSettings() {
   const { language, theme } = useApp((s) => s.ui);
@@ -25,9 +26,10 @@ function useDocumentSettings() {
 }
 
 function Centered({ icon, title, body, action }: { icon: ReactNode; title: string; body: string; action: ReactNode }) {
+  const badge = typeof icon === 'string' ? <img src={icon} alt="" className="mb-1 size-24" draggable={false} /> : null;
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
-      <div className="mb-1 flex size-14 items-center justify-center rounded-2xl bg-accent-soft text-accent">{icon}</div>
+      {badge ?? <div className="mb-1 flex size-14 items-center justify-center rounded-2xl bg-accent-soft text-accent">{icon}</div>}
       <h1 className="text-[21px] font-semibold">{title}</h1>
       <p className="max-w-md leading-7 text-muted">{body}</p>
       <div className="mt-2">{action}</div>
@@ -83,7 +85,7 @@ export function App() {
   if (providers.length === 0) {
     main = (
       <Centered
-        icon={<Plug size={24} />}
+        icon={logo}
         title={t('welcomeTitle')}
         body={t('welcomeBody')}
         action={
