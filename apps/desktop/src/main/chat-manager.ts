@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Conversation, type AgentEvent, type ApprovalDecision, type ApprovalRequest, type KhalidAgent, type TurnResult } from '@khalid-agent/core';
+import type { Attachment } from '@khalid-agent/shared';
 import { builtinTools } from '@khalid-agent/tools';
 import type { ApprovalAnswer, ApprovalPrompt, ChatEventPayload, MainEvents, PermissionMode, TurnSummary } from '../shared/api.js';
 
@@ -71,7 +72,7 @@ export class ChatManager {
   }
 
   /** Starts a turn and returns at once; progress arrives as chat:event, the end as chat:done. */
-  send(sessionId: string, text: string, options: { mode: PermissionMode; tools: boolean }): void {
+  send(sessionId: string, text: string, options: { mode: PermissionMode; tools: boolean }, attachments: Attachment[] = []): void {
     if (this.running.has(sessionId)) throw new Error('This session is already working. Stop it first.');
     const convo = this.get(sessionId);
     convo.model(); // fail fast (no model configured) before going async
@@ -83,6 +84,7 @@ export class ChatManager {
         signal: controller.signal,
         tools: options.tools ? builtinTools() : [],
         mode: options.mode,
+        attachments,
         onEvent: (event) => this.emit('chat:event', { sessionId, event: toPayload(event) }),
         approve: (request) => this.ask(sessionId, request),
       })

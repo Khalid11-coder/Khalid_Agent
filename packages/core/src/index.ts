@@ -86,3 +86,17 @@ export { McpManager, mcpToolName, type McpServerStatus } from './mcp.js';
 export { runHooks, type HookPayload, type HookRun } from './hooks.js';
 export { expandSkill, loadSkills, parseSkillFile, skillsPromptSection, useSkillTool, type Skill } from './skills.js';
 export { SUBAGENT_INSTRUCTIONS, SUBAGENT_MAX_STEPS, createAgentTool } from './subagent.js';
+export { createProjectFolder, projectNameError, type NewProjectOptions, type NewProjectResult } from './new-project.js';
+export { SEARCH_PROVIDERS, WebService, type SearchProvider, type SearchResult, type WebSearchConfig, type WebSearchView } from './web.js';
+export { decodeEntities, htmlToMarkdown, type ReadablePage } from './html.js';
+export {
+  IMAGE_TOKENS,
+  MAX_ATTACHMENTS,
+  MAX_IMAGE_BYTES,
+  MAX_TEXT_CHARS,
+  buildUserContent,
+  checkAttachments,
+  readAttachment,
+  splitUserContent,
+  type MessageAttachments,
+} from './attachments.js';

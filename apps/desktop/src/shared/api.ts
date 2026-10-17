@@ -2,7 +2,7 @@
  * The contract between the Electron main process and the UI. Every call is `api.call('<ns>.<method>', ...args)`;
  * main implements exactly this map (see src/main/ipc.ts). Types only — safe to import from the renderer.
  */
-import type { Memory, ProviderOptions, Session, SessionSummary, StoredMessage, Todo, ToolCall, Usage } from '@khalid-agent/shared';
+import type { Attachment, Memory, ProviderOptions, Session, SessionSummary, StoredMessage, Todo, ToolCall, Usage } from '@khalid-agent/shared';
 
 export type PermissionMode = 'ask' | 'auto' | 'plan';
 export type RuleAction = 'allow' | 'ask' | 'deny';
@@ -65,6 +65,14 @@ export interface CliStatus {
   current: boolean;
   path: string;
 }
+
+export interface WebSearchView {
+  provider: 'tavily' | 'brave' | 'searxng' | null;
+  keyStatus: string;
+  url?: string;
+}
+
+export type WebSearchInput = { provider: 'tavily' | 'brave' | 'searxng'; apiKey?: string; apiKeyEnv?: string; url?: string };
 
 export type McpServerInput = { command: string; args?: string[]; env?: Record<string, string> } | { url: string; headers?: Record<string, string> };
 
@@ -233,6 +241,8 @@ export interface ApiMethods {
   'app.pickFolder': () => string | null;
   'app.openExternal': (url: string) => void;
   'app.reveal': (path: string) => void;
+  /** File picker for attachments: images and text/code files, read in the main process. */
+  'app.pickAttachments': () => { attachments: Attachment[]; errors: string[] };
   'app.update': () => UpdateStatus;
   'app.checkUpdates': () => UpdateStatus;
   'app.installUpdate': () => void;
@@ -257,6 +267,10 @@ export interface ApiMethods {
 
   'projects.list': () => ProjectView[];
   'projects.open': (path: string) => ProjectView;
+  /** Where new projects go by default: the last location used, else Documents. */
+  'projects.defaultParent': () => string;
+  /** Creates <parent>/<name> and opens it as a project. */
+  'projects.create': (parent: string, name: string, options: { git: boolean; instructions: boolean }) => ProjectView & { warnings: string[] };
 
   'sessions.list': (projectId: string) => SessionSummary[];
   'sessions.create': (projectId: string, model?: string | null) => SessionDetail;
@@ -279,7 +293,12 @@ export interface ApiMethods {
   'extensions.removeMcp': (scope: 'project' | 'global', name: string, projectId?: string) => boolean;
   'extensions.trust': (projectId: string, fingerprints: string[]) => void;
 
-  'chat.send': (sessionId: string, text: string, options: { mode: PermissionMode; tools: boolean }) => void;
+  'web.get': () => WebSearchView;
+  /** null turns web search off. */
+  'web.set': (input: WebSearchInput | null) => WebSearchView;
+  'web.test': (query: string) => { count: number; first?: { title: string; url: string } };
+
+  'chat.send': (sessionId: string, text: string, options: { mode: PermissionMode; tools: boolean }, attachments?: Attachment[]) => void;
   'chat.stop': (sessionId: string) => void;
   'chat.respond': (approvalId: string, answer: ApprovalAnswer) => void;
 

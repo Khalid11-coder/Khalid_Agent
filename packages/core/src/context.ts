@@ -1,5 +1,6 @@
 import { messageText, type ChatMessage, type ModelInfo, type StoredMessage } from '@khalid-agent/shared';
 import { ProviderError } from '@khalid-agent/providers';
+import { IMAGE_TOKENS, imageCount } from './attachments.js';
 
 /**
  * Context management: estimate how big the next request is, and when it no longer fits, summarize the oldest
@@ -30,7 +31,7 @@ export function estimateTokens(text: string): number {
 export function messageTokens(m: ChatMessage): number {
   let text = messageText(m);
   if (m.role === 'assistant') for (const c of m.tool_calls ?? []) text += c.function.name + c.function.arguments;
-  return estimateTokens(text) + 4;
+  return estimateTokens(text) + 4 + imageCount(m) * IMAGE_TOKENS;
 }
 
 export const messagesTokens = (messages: ChatMessage[]): number => messages.reduce((n, m) => n + messageTokens(m), 0);
@@ -92,7 +93,10 @@ export function renderTranscript(messages: StoredMessage[], maxChars: number): s
   const names = new Map<string, string>();
   const parts: string[] = [];
   for (const { message: m } of messages) {
-    if (m.role === 'user') parts.push(`[user]\n${messageText(m)}`);
+    if (m.role === 'user') {
+      const images = imageCount(m);
+      parts.push(`[user]\n${clip(messageText(m), 4000)}${images ? `\n[${images} image(s) attached]` : ''}`);
+    }
     else if (m.role === 'assistant') {
       const calls = (m.tool_calls ?? []).map((c) => {
         names.set(c.id, c.function.name);

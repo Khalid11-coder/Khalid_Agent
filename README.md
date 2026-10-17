@@ -49,6 +49,18 @@ The first run downloads two native pieces into `apps/desktop/native` and the Ele
 
 The desktop app and `ka` share one database (`~/.khalid_agent`), so providers, chats and memory appear in both.
 
+**Also in the desktop app:**
+- **New project**: creates the folder (in Documents by default, or any location), optionally runs `git init` and adds an `AGENTS.md` template, then opens it.
+- **Attachments**: the 📎 button, drag-and-drop onto the input, or pasting a screenshot (Ctrl+V). Images go to vision models; code and text files are included with their names. In the CLI, use `ka -p "…" -a file` or `/attach <file>`.
+- **Managing chats**: hover a chat in the sidebar to rename it (✏️) or delete it (🗑, confirmed in place).
+- **Right-click menu**: cut, copy, paste and select all in text fields; copy selected text, images and links; open links in the browser.
+
+### البحث في الإنترنت · Web access
+
+- `web_fetch` reads any web page or text file as Markdown, with no setup. Long pages come in chunks.
+- `web_search` uses a search service you choose in **Settings → Extensions** or with `ka web set`: Tavily or Brave Search (both have free API keys) or your own SearXNG instance (`ka web set searxng --url http://localhost:8080`). Search engines' web pages are not scraped.
+- Both tools are read-only. To keep the agent away from certain sites: `ka permissions add deny "web_fetch(*.example.com)"`.
+
 ### بناء المثبّت · Building the Windows installer
 
 ```bash
@@ -91,6 +103,7 @@ The app checks a few seconds after it starts and then every 6 hours. Updates dow
 | `ka memory` · `add` · `edit` · `rm` | what the agent remembers |
 | `ka permissions` · `add` · `remove` | allow / ask / deny rules |
 | `ka mcp` · `skills` · `hooks` · `trust` | extensions |
+| `ka web` · `set` · `test` · `off` | web search for the agent |
 | `ka info` | where data lives |
 
 Inside the chat: `/compact`, `/skills`, `/mcp`, `/hooks`, `/<skill>`, `/mode`, `/undo`, `/rewind`, `/permissions`, `/memory`, `/remember`, `/forget`, `/branch`, `/tree`, `/title`, `/model`, `/models`, `/tools`, `/todos`, `/new`, `/sessions`, `/resume`, `/fork`, `/system`, `/cost`, `/history`, `/help`.
@@ -102,6 +115,7 @@ The agent works in the current folder (the project) with these tools:
 | Tool | Risk | |
 |---|---|---|
 | `read_file`, `list_dir`, `glob`, `grep` | read | read and search; `.gitignore` is respected |
+| `web_fetch`, `web_search` | read | read web pages; search once a search service is set up |
 | `edit_file`, `write_file` | write | exact-match edits with a diff; refused outside the project folder; a file must be read before it is changed |
 | `run_command` | execute | PowerShell on Windows, `$SHELL` elsewhere (override with `KA_SHELL`); timeout, Ctrl+C kills the process tree |
 | `todo_write` | read | the agent's visible task list (restored when a session is resumed) |
@@ -264,6 +278,7 @@ pnpm test         # vitest (uses the mock server; no network needed)
 - [x] **Phase 3** — permission rules (allow/ask/deny, per command and path, session/project/shared/global), checkpoints, `/undo` and `/rewind`
 - [x] **Phase 4** — project & global memory (agent tools + `ka memory`), `/branch` and `/tree`, LLM-generated titles
 - [x] **Phase 5** — desktop app (Electron + React, Arabic RTL, inline approvals, diffs, undo/branch, settings)
-- [ ] **Phase 5b** — embedded terminal panel, image attachments, file tree
+- [x] **Additions** — attachments (images + files), web search/fetch, new project, chat management, right-click menu
+- [ ] **Next** — embedded terminal panel, file tree, macOS/Linux builds
 - [x] **Phase 6** — context compaction, MCP client (stdio + HTTP), sub-agents, skills, hooks, trust for shared project settings
 - [x] **Phase 7** — Windows installer (bundled, per-user NSIS, AR/EN), auto-update channel, `ka` command from the app, docs

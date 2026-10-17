@@ -1,9 +1,10 @@
-import { isAbsolute, relative, sep } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
 import type { Command } from 'commander';
 import {
   Conversation,
   loadSkills,
+  readAttachment,
   type ApprovalDecision,
   type ApprovalRequest,
   type KhalidAgent,
@@ -11,7 +12,7 @@ import {
   type SendOptions,
   type TurnResult,
 } from '@khalid-agent/core';
-import { APP_NAME, APP_VERSION } from '@khalid-agent/shared';
+import { APP_NAME, APP_VERSION, type Attachment } from '@khalid-agent/shared';
 import { builtinTools, detectShell, type Tool } from '@khalid-agent/tools';
 import { getAgent } from '../context.js';
 import { isInteractive, pickModel } from '../input.js';
@@ -31,6 +32,7 @@ export interface ChatFlags {
   mode?: string;
   /** false with --no-tools */
   tools: boolean;
+  attach: string[];
 }
 
 const MODES: PermissionMode[] = ['ask', 'auto', 'plan'];
@@ -55,7 +57,8 @@ export function addChatOptions(cmd: Command): Command {
     .option('-p, --print <prompt>', 'answer one prompt and exit (use "-" to read it from stdin)')
     .option('--mode <mode>', 'ask (default) | auto | plan — in --print mode the default is plan')
     .option('--no-tools', 'plain chat: no file or shell access')
-    .option('--system <text>', 'extra instructions for this session');
+    .option('--system <text>', 'extra instructions for this session')
+    .option('-a, --attach <file>', 'attach an image or a text/code file to the first message (repeatable)', (v: string, prev: string[]) => [...prev, v], [] as string[]);
 }
 
 function openConversation(agent: KhalidAgent, flags: ChatFlags): { convo: Conversation; resumed: boolean } {
@@ -163,6 +166,7 @@ ${c.bold('Commands')}
   /skills                saved instructions; run one with /<name> [arguments]
   /mcp                   MCP servers and their tools
   /hooks                 shell commands that run on agent events
+  /attach <file>         send an image or text file with your next message
   /new                   start a new session
   /sessions              recent sessions in this project
   /resume <id>           switch to a saved session
@@ -184,6 +188,8 @@ End a line with \\ to continue on the next line. Ctrl+C stops a reply or a runni
 
 class ChatRepl {
   private readonly rl: Interface;
+  /** Attachments for the next message (/attach, or --attach on the command line). */
+  pending: Attachment[] = [];
   private readonly reader: LineReader;
   private streaming: AbortController | null = null;
   private renderer: TurnRenderer | null = null;
@@ -380,7 +386,9 @@ class ChatRepl {
       tools: this.tools,
       mode: this.mode,
       approve: this.approve,
+      attachments: this.pending,
     };
+    this.pending = [];
     try {
       const result = await this.convo.send(text, options);
       renderer.finish();
@@ -436,6 +444,16 @@ class ChatRepl {
         case 'perms':
           printPermissions(this.convo.cwd, this.convo.sessionRules);
           break;
+        case 'attach': {
+          if (!arg) {
+            out(this.pending.length ? this.pending.map((a) => `  📎 ${a.name}`).join('\n') : 'Usage: /attach <file>   (images and text/code files)');
+            break;
+          }
+          const attachment = readAttachment(resolve(this.convo.cwd, arg.replace(/^["']|["']$/g, '')));
+          this.pending.push(attachment);
+          success(`📎 ${attachment.name} (${attachment.kind}) — sent with your next message`);
+          break;
+        }
         case 'compact': {
           const renderer = new TurnRenderer();
           const result = await this.convo.compact({ onEvent: renderer.onEvent, reason: 'manual' });
@@ -566,7 +584,7 @@ async function readStdin(): Promise<string> {
 }
 
 /** Non-interactive: answer on stdout, tool activity on stderr. */
-async function printOnce(convo: Conversation, prompt: string, mode: PermissionMode, tools: Tool[]): Promise<void> {
+async function printOnce(convo: Conversation, prompt: string, mode: PermissionMode, tools: Tool[], attachments: Attachment[]): Promise<void> {
   const text = prompt === '-' ? await readStdin() : prompt;
   if (!text.trim()) throw new Error('Empty prompt');
   const controller = new AbortController();
@@ -578,6 +596,7 @@ async function printOnce(convo: Conversation, prompt: string, mode: PermissionMo
       signal: controller.signal,
       tools,
       mode,
+      attachments,
       onEvent: (e) => {
         if (e.type === 'text') {
           write(e.delta);
@@ -621,9 +640,11 @@ export async function runChat(flags: ChatFlags, initialPrompt?: string): Promise
     throw new Error('No model available. Set one with --model or: ka models default <provider/model>');
   }
 
-  if (printMode) return printOnce(convo, flags.print!, mode, tools);
+  const attachments = flags.attach.map((file) => readAttachment(resolve(process.cwd(), file)));
+  if (printMode) return printOnce(convo, flags.print!, mode, tools, attachments);
 
   const repl = new ChatRepl(agent, convo, mode, tools);
+  repl.pending = attachments;
   repl.printHeader(resumed);
   if (initialPrompt?.trim()) {
     out(`${c.cyan('›')} ${initialPrompt}`);

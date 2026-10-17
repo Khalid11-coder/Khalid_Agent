@@ -3,6 +3,7 @@ import { BrowserWindow, app, shell } from 'electron';
 import { KhalidAgent } from '@khalid-agent/core';
 import { APP_NAME } from '@khalid-agent/shared';
 import type { ChatManager } from './chat-manager.js';
+import { attachContextMenu } from './context-menu.js';
 import { registerIpc } from './ipc.js';
 
 // The main process is bundled as CommonJS (see electron.vite.config.ts).
@@ -41,6 +42,7 @@ function createWindow(): void {
     },
   });
   window.once('ready-to-show', () => window?.show());
+  attachContextMenu(window, () => (agent?.store.settings.get<{ language?: 'ar' | 'en' }>('desktop_ui')?.language === 'en' ? 'en' : 'ar'));
 
   // Surface UI-side failures in the terminal / log file.
   window.webContents.on('console-message', (...args: unknown[]) => {

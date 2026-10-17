@@ -1,14 +1,17 @@
-import { ArrowUp, ClipboardCopy, GitBranch, Layers, GitFork, ListTodo, MoreHorizontal, Sparkles, Square, Trash2, Undo2, Wrench } from 'lucide-react';
+import { ArrowUp, ClipboardCopy, FileText, GitBranch, Layers, GitFork, ListTodo, MoreHorizontal, Paperclip, Sparkles, Square, Trash2, Undo2, Wrench, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PermissionMode, RewindView, SessionNodeView } from '../../../shared/api';
+import { fileToAttachment, formatSize } from '../attachments';
 import { useT } from '../i18n';
 import {
+  addAttachments,
   adoptDetail,
   api,
   attempt,
   openSession,
   refreshDetail,
   refreshSessions,
+  removeAttachment,
   sendMessage,
   setMode,
   setUi,
@@ -191,11 +194,27 @@ function Composer() {
 
   useEffect(() => area.current?.focus(), [detail?.session.id]);
 
+  const attachments = useApp((s) => s.draftAttachments);
+  const [dragging, setDragging] = useState(false);
+
   const submit = async () => {
     const text = draft.trim();
-    if (!text || running) return;
+    if ((!text && attachments.length === 0) || running) return;
     useApp.setState({ draft: '' });
     if (!(await sendMessage(text))) useApp.setState({ draft: text });
+  };
+
+  /** Files from a drop or a paste → attachments; problems become toasts. */
+  const addFiles = async (files: File[]) => {
+    const results = await Promise.allSettled(files.map(fileToAttachment));
+    addAttachments(results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : [])));
+    for (const r of results) if (r.status === 'rejected') toast(r.reason instanceof Error ? r.reason.message : String(r.reason), 'error');
+  };
+
+  const pick = async () => {
+    const { attachments: picked, errors } = await api.call('app.pickAttachments');
+    addAttachments(picked);
+    for (const e of errors) toast(e, 'error');
   };
 
   const openTodos = todos.filter((x) => x.status !== 'completed').length;
@@ -216,32 +235,96 @@ function Composer() {
             )}
           </div>
         )}
-        <div className="flex items-end gap-2 rounded-2xl border border-line bg-panel p-2 shadow-sm focus-within:border-accent/60">
-          <textarea
-            ref={area}
-            value={draft}
-            onChange={(e) => useApp.setState({ draft: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void submit();
-              }
-            }}
-            rows={1}
-            dir="auto"
-            placeholder={noModel ? t('pickModel') : t('composerPlaceholder')}
-            disabled={noModel}
-            className="max-h-64 min-h-10 flex-1 resize-none bg-transparent px-2 py-2 text-[14px] leading-6 outline-none placeholder:text-muted/70"
-          />
-          {running ? (
-            <Button variant="subtle" className="size-10 rounded-xl p-0" onClick={stopTurn} title={t('stop')}>
-              <Square size={15} fill="currentColor" />
-            </Button>
-          ) : (
-            <Button variant="primary" className="size-10 rounded-xl p-0" onClick={() => void submit()} disabled={!draft.trim() || noModel} title={t('send')}>
-              <ArrowUp size={18} />
-            </Button>
+        <div
+          className={cx(
+            'rounded-2xl border bg-panel p-2 shadow-sm transition focus-within:border-accent/60',
+            dragging ? 'border-accent border-dashed bg-accent-soft/40' : 'border-line',
           )}
+          onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes('Files')) return;
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            if (e.dataTransfer.files.length) void addFiles([...e.dataTransfer.files]);
+          }}
+        >
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-2 px-1 pb-2">
+              {attachments.map((a, i) => (
+                <div key={`${a.name}-${i}`} className="group relative flex items-center gap-2 rounded-lg border border-line bg-panel2 py-1 ps-1 pe-2 text-[12px]">
+                  {a.kind === 'image' ? (
+                    <img src={a.data} alt={a.name} className="size-9 rounded-md object-cover" />
+                  ) : (
+                    <span className="flex size-9 items-center justify-center rounded-md bg-panel text-muted">
+                      <FileText size={16} />
+                    </span>
+                  )}
+                  <span className="flex min-w-0 flex-col">
+                    <span className="max-w-40 truncate font-medium" dir="auto">
+                      {a.name}
+                    </span>
+                    <span className="text-[11px] text-muted">{formatSize(a.size)}</span>
+                  </span>
+                  <button
+                    type="button"
+                    title={t('remove')}
+                    onClick={() => removeAttachment(i)}
+                    className="absolute -top-1.5 -end-1.5 hidden size-5 items-center justify-center rounded-full border border-line bg-panel text-muted group-hover:flex hover:text-bad"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex items-end gap-2">
+            <IconButton label={t('attach')} onClick={() => void attempt(pick)} disabled={noModel} className="mb-1 size-9">
+              <Paperclip size={17} />
+            </IconButton>
+            <textarea
+              ref={area}
+              value={draft}
+              onChange={(e) => useApp.setState({ draft: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void submit();
+                }
+              }}
+              onPaste={(e) => {
+                // Pasted screenshots/files become attachments; plain text pastes as usual.
+                const files = [...e.clipboardData.files];
+                if (files.length) {
+                  e.preventDefault();
+                  void addFiles(files);
+                }
+              }}
+              rows={1}
+              dir="auto"
+              placeholder={noModel ? t('pickModel') : t('composerPlaceholder')}
+              disabled={noModel}
+              className="max-h-64 min-h-10 flex-1 resize-none bg-transparent px-1 py-2 text-[14px] leading-6 outline-none placeholder:text-muted/70"
+            />
+            {running ? (
+              <Button variant="subtle" className="size-10 rounded-xl p-0" onClick={stopTurn} title={t('stop')}>
+                <Square size={15} fill="currentColor" />
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                className="size-10 rounded-xl p-0"
+                onClick={() => void submit()}
+                disabled={(!draft.trim() && attachments.length === 0) || noModel}
+                title={t('send')}
+              >
+                <ArrowUp size={18} />
+              </Button>
+            )}
+          </div>
         </div>
       </div>
     </div>

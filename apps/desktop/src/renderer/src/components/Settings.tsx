@@ -1,7 +1,7 @@
 import { Blocks, Brain, Check, Cpu, KeyRound, Plug, RefreshCw, Shield, SlidersHorizontal, Star, Terminal, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Memory } from '@khalid-agent/shared';
-import type { CliStatus, ExtensionsView, PermissionMode, ProviderPresetView, RuleAction, RuleSets, UpdateStatus } from '../../../shared/api';
+import type { CliStatus, ExtensionsView, PermissionMode, ProviderPresetView, RuleAction, RuleSets, UpdateStatus, WebSearchView } from '../../../shared/api';
 import { useT, type MessageKey } from '../i18n';
 import { api, attempt, refreshDetail, refreshProviders, setUi, toast, useApp, type SettingsTab } from '../store';
 import { Badge, Button, Field, IconButton, Input, Segmented, Select, Spinner, cx, formatTokens, timeAgo } from './ui';
@@ -622,6 +622,95 @@ function MemoryTab() {
   );
 }
 
+// ---------------- Web search ----------------
+
+type SearchChoice = 'none' | 'tavily' | 'brave' | 'searxng';
+
+function WebSearchSection() {
+  const t = useT();
+  const [view, setView] = useState<WebSearchView | null>(null);
+  const [choice, setChoice] = useState<SearchChoice>('none');
+  const [key, setKey] = useState('');
+  const [url, setUrl] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+
+  useEffect(() => {
+    void api.call('web.get').then((v) => {
+      setView(v);
+      setChoice(v.provider ?? 'none');
+      setUrl(v.url ?? '');
+    });
+  }, []);
+
+  const save = async () => {
+    setResult(null);
+    const next = choice === 'none' ? null : { provider: choice, apiKey: key || undefined, url: choice === 'searxng' ? url : undefined };
+    const v = await api.call('web.set', next);
+    setView(v);
+    setKey('');
+    toast(t('saved'));
+  };
+
+  const test = async () => {
+    setBusy(true);
+    setResult(null);
+    try {
+      const r = await api.call('web.test', 'Khalid_Agent OpenAI compatible API');
+      setResult(r.count ? `✓ ${r.count} ${t('webResults')}${r.first ? ` — ${r.first.title}` : ''}` : t('noResults'));
+    } catch (err) {
+      setResult(`✗ ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const needsKey = choice === 'tavily' || choice === 'brave';
+  const keyMissing = needsKey && !key && !(view?.provider === choice && view.keyStatus !== 'none');
+
+  return (
+    <Section title={t('webSearch')}>
+      <p className="mb-3 text-[12.5px] text-muted">{t('webIntro')}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Select value={choice} onChange={(e) => setChoice(e.target.value as SearchChoice)}>
+          <option value="none">{t('webOff')}</option>
+          <option value="tavily">Tavily</option>
+          <option value="brave">Brave Search</option>
+          <option value="searxng">SearXNG</option>
+        </Select>
+        {needsKey && (
+          <Input
+            type="password"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            placeholder={view?.provider === choice && view.keyStatus !== 'none' ? `${t('apiKey')} (${view.keyStatus})` : t('apiKey')}
+            dir="ltr"
+            autoComplete="off"
+            className="min-w-56 flex-1"
+          />
+        )}
+        {choice === 'searxng' && <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://localhost:8080" dir="ltr" className="min-w-56 flex-1 font-mono" />}
+        <Button variant="primary" onClick={() => void attempt(save)} disabled={keyMissing || (choice === 'searxng' && !url.trim())}>
+          {t('save')}
+        </Button>
+        {view?.provider && (
+          <Button onClick={() => void test()} disabled={busy}>
+            {busy ? <Spinner size={12} /> : null}
+            {t('test')}
+          </Button>
+        )}
+      </div>
+      {needsKey && <p className="mt-2 text-[12px] text-muted">{choice === 'tavily' ? t('webTavilyHint') : t('webBraveHint')}</p>}
+      {result && (
+        <p className={cx('mt-2 text-[12.5px]', result.startsWith('✗') ? 'text-bad' : 'text-ok')} dir="auto">
+          {result}
+        </p>
+      )}
+      <p className="mt-2 text-[12px] text-muted">{t('webFetchNote')}</p>
+    </Section>
+  );
+}
+
 // ---------------- Extensions ----------------
 
 function Extensions() {
@@ -666,6 +755,8 @@ function Extensions() {
   return (
     <div className="space-y-5">
       <p className="text-[13px] text-muted">{t('extensionsIntro')}</p>
+
+      <WebSearchSection />
 
       <Section title={t('mcpServers')} note={loading ? '…' : undefined}>
         {view && view.mcp.length === 0 && <p className="text-[12.5px] text-muted">{t('noMcp')}</p>}

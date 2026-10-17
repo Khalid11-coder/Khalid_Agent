@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs';
-import { BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
 import {
   cleanMemory,
+  readAttachment,
+  createProjectFolder,
   loadSkills,
   formatModelRef,
   readProjectRulesFile,
@@ -12,7 +14,7 @@ import {
   type PermissionRules,
 } from '@khalid-agent/core';
 import { PROVIDER_PRESETS } from '@khalid-agent/providers';
-import { APP_NAME, APP_VERSION, type ModelInfo, type ProviderConfig } from '@khalid-agent/shared';
+import { APP_NAME, APP_VERSION, type Attachment, type ModelInfo, type ProviderConfig } from '@khalid-agent/shared';
 import { describeSecretRef } from '@khalid-agent/storage';
 import { detectShell } from '@khalid-agent/tools';
 import {
@@ -34,6 +36,7 @@ import { Updater } from './updater.js';
 type Handlers = { [K in ApiMethod]: (...args: Parameters<ApiMethods[K]>) => ReturnType<ApiMethods[K]> | Promise<ReturnType<ApiMethods[K]>> };
 
 const UI_KEY = 'desktop_ui';
+const LAST_PARENT_KEY = 'desktop_last_project_parent';
 const DEFAULT_UI: UiSettings = { language: 'ar', theme: 'dark', mode: 'ask', tools: true };
 
 const allRules = (r: PermissionRules | undefined): Record<RuleAction, string[]> => ({
@@ -126,6 +129,21 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
       if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     },
     'app.reveal': (path) => shell.showItemInFolder(path),
+    'app.pickAttachments': async () => {
+      const win = getWindow();
+      const options = { properties: ['openFile', 'multiSelections'] as ('openFile' | 'multiSelections')[] };
+      const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+      const attachments: Attachment[] = [];
+      const errors: string[] = [];
+      for (const path of picked.canceled ? [] : picked.filePaths) {
+        try {
+          attachments.push(readAttachment(path));
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : String(err));
+        }
+      }
+      return { attachments, errors };
+    },
     'app.update': () => updater.get(),
     'app.checkUpdates': () => updater.check(),
     'app.installUpdate': () => updater.install(),
@@ -161,6 +179,12 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
 
     'projects.list': () => store.projects.list().map(projectView),
     'projects.open': (path) => projectView(agent.project(path)),
+    'projects.defaultParent': () => store.settings.get<string>(LAST_PARENT_KEY) ?? app.getPath('documents'),
+    'projects.create': async (parent, name, options) => {
+      const result = await createProjectFolder(parent, name, options);
+      store.settings.set(LAST_PARENT_KEY, parent);
+      return { ...projectView(agent.project(result.path)), warnings: result.warnings };
+    },
 
     'sessions.list': (projectId) => store.sessions.list({ projectId, limit: 200 }),
     'sessions.create': (projectId, model) => {
@@ -229,7 +253,14 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
     'extensions.removeMcp': (scope, name, projectId) => agent.extensions.removeMcpServer(scope, name, projectId),
     'extensions.trust': (projectId, fingerprints) => agent.extensions.trust(projectId, fingerprints),
 
-    'chat.send': (sessionId, text, options) => chat.send(sessionId, text, options),
+    'web.get': () => agent.web.view(),
+    'web.set': (input) => agent.web.configure(input),
+    'web.test': async (query) => {
+      const results = await agent.web.search(query, 5);
+      return { count: results.length, first: results[0] ? { title: results[0].title, url: results[0].url } : undefined };
+    },
+
+    'chat.send': (sessionId, text, options, attachments) => chat.send(sessionId, text, options, attachments),
     'chat.stop': (sessionId) => chat.stop(sessionId),
     'chat.respond': (approvalId, answer) => chat.respond(approvalId, answer),
 

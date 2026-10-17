@@ -1,7 +1,8 @@
-import { Brain, ChevronDown, Copy, GitBranch, Layers, Undo2 } from 'lucide-react';
+import { Brain, ChevronDown, Copy, FileText, GitBranch, Layers, Undo2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { messageText, type AssistantMessage, type StoredMessage } from '@khalid-agent/shared';
+import type { AssistantMessage, StoredMessage } from '@khalid-agent/shared';
 import type { ApprovalPrompt, CompactionView, SessionDetail, ToolResultView, TurnSummary } from '../../../shared/api';
+import { splitContent } from '../attachments';
 import { useT } from '../i18n';
 import type { LiveTurn } from '../store';
 import { Markdown } from './Markdown';
@@ -71,15 +72,42 @@ function TurnFooter({ steps, summary }: { steps: StoredMessage[]; summary?: Turn
 
 function UserBubble({ message, onBranch, onRewind }: { message: StoredMessage; onBranch?: () => void; onRewind?: () => void }) {
   const t = useT();
-  const text = messageText(message.message);
+  const { text, files, images } = useMemo(() => splitContent(message.message), [message.message]);
+  // "/skill args" messages are stored expanded; show what the user actually typed.
+  const typed = typeof message.meta?.input === 'string' ? message.meta.input : text;
+  const [zoom, setZoom] = useState<string | null>(null);
   return (
     <div className="group flex flex-col items-end gap-1">
-      <div className="max-w-[85%] rounded-2xl rounded-se-md bg-accent-soft px-4 py-2.5 whitespace-pre-wrap" dir="auto">
-        {text}
-      </div>
+      {(images.length > 0 || files.length > 0) && (
+        <div className="flex max-w-[85%] flex-wrap justify-end gap-2">
+          {images.map((src, i) => (
+            <button key={i} type="button" onClick={() => setZoom(src)} className="overflow-hidden rounded-xl border border-line">
+              <img src={src} alt="" className="max-h-40 max-w-60 object-cover" />
+            </button>
+          ))}
+          {files.map((f, i) => (
+            <span key={i} className="flex items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[12px]">
+              <FileText size={13} className="text-muted" />
+              <span className="max-w-48 truncate" dir="auto">
+                {f.name}
+              </span>
+            </span>
+          ))}
+        </div>
+      )}
+      {typed && (
+        <div className="max-w-[85%] rounded-2xl rounded-se-md bg-accent-soft px-4 py-2.5 whitespace-pre-wrap" dir="auto">
+          {typed}
+        </div>
+      )}
+      {zoom && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-8" onClick={() => setZoom(null)}>
+          <img src={zoom} alt="" className="max-h-full max-w-full rounded-xl shadow-2xl" />
+        </div>
+      )}
       {message.id > 0 && (
         <div className="flex gap-0.5 opacity-0 transition group-hover:opacity-100">
-          <IconButton label={t('copy')} onClick={() => void navigator.clipboard.writeText(text)} className="size-7">
+          <IconButton label={t('copy')} onClick={() => void navigator.clipboard.writeText(typed)} className="size-7">
             <Copy size={13} />
           </IconButton>
           {onBranch && (

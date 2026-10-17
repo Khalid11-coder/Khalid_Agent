@@ -1,4 +1,5 @@
 import type {
+  Attachment,
   AssistantMessage,
   ChatMessage,
   ChatRequest,
@@ -27,6 +28,7 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { KhalidAgent } from './agent.js';
 import type { Compaction } from '@khalid-agent/storage';
+import { buildUserContent, checkAttachments, splitUserContent } from './attachments.js';
 import {
   DEFAULT_CONTEXT_WINDOW,
   KEEP_RATIO,
@@ -145,6 +147,10 @@ export interface SendOptions {
   mcp?: boolean;
   /** Offer the `agent` tool for sub-agents (default true in chats; never inside a sub-agent). */
   subagents?: boolean;
+  /** Offer web_fetch (and web_search once configured) — default true when tools are given. */
+  web?: boolean;
+  /** Images and text files sent with this message. */
+  attachments?: Attachment[];
 }
 
 export interface TurnResult {
@@ -421,6 +427,7 @@ export class Conversation {
     const all = [...base];
     if (options.memory !== false) all.push(...this.memTools);
     if (skills.length) all.push(useSkillTool(() => skills));
+    if (options.web !== false) all.push(...this.agent.web.tools());
     if (options.mcp !== false) {
       const servers = this.agent.extensions.mcpServers(this.project());
       if (servers.length) {
@@ -476,7 +483,15 @@ export class Conversation {
     const hookContext = promptRuns.filter((r) => r.exitCode === 0 && r.output).map((r) => r.output);
     if (hookContext.length) content += `\n\n<hook-context>\n${hookContext.join('\n\n')}\n</hook-context>`;
 
-    const userMessage = store.messages.append(this.id, { role: 'user', content }, expanded ? { meta: { skill: expanded.skill.name, input } } : {});
+    const attachments = options.attachments ?? [];
+    checkAttachments(attachments);
+    if (attachments.some((a) => a.kind === 'image') && model.info?.supportsVision === false) {
+      throw new Error(`${model.ref} cannot read images. Choose a model with vision, or remove the image.`);
+    }
+    const meta: Record<string, unknown> = {};
+    if (expanded) Object.assign(meta, { skill: expanded.skill.name, input });
+    if (attachments.length) meta.attachments = attachments.map((a) => ({ name: a.name, kind: a.kind, size: a.size }));
+    const userMessage = store.messages.append(this.id, { role: 'user', content: buildUserContent(content, attachments) }, Object.keys(meta).length ? { meta } : {});
     const started = Date.now();
     const usage: Usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     let sawUsage = false;
@@ -817,7 +832,8 @@ export class Conversation {
       .filter((m) => m.message.role === 'user')
       .map((m) => ({
         seq: m.seq,
-        prompt: typeof m.message.content === 'string' ? m.message.content : '',
+        // What the user typed: not the expanded skill text, nor attached file contents.
+        prompt: typeof m.meta?.input === 'string' ? m.meta.input : splitUserContent(m.message).text,
         createdAt: m.createdAt,
         files: files.get(m.seq) ?? [],
       }));

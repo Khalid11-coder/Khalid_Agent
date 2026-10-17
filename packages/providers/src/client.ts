@@ -1,4 +1,4 @@
-import type { AssistantMessage, ChatMessage, ChatRequest, FinishReason, StreamEvent, Usage } from '@khalid-agent/shared';
+import { APP_VERSION, type AssistantMessage, type ChatMessage, type ChatRequest, type FinishReason, type StreamEvent, type Usage } from '@khalid-agent/shared';
 import { MessageAccumulator } from './accumulator.js';
 import { ProviderError, errorFromResponse } from './errors.js';
 import { parseSSE } from './sse.js';
@@ -148,7 +148,7 @@ export class OpenAICompatibleClient {
   private async request(method: 'GET' | 'POST', path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
     const headers: Record<string, string> = {
       Accept: method === 'POST' ? 'text/event-stream, application/json' : 'application/json',
-      'User-Agent': 'Khalid_Agent/0.1',
+      'User-Agent': `Khalid_Agent/${APP_VERSION}`,
       ...this.headers,
     };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -193,6 +193,10 @@ function backoffMs(attempt: number, retryAfterMs?: number): number {
 }
 
 function toWireMessage(message: ChatMessage): unknown {
+  // Many OpenAI-compatible servers only accept string content: merge text-only parts into one string.
+  if (message.role === 'user' && Array.isArray(message.content) && message.content.every((p) => p.type === 'text')) {
+    return { role: 'user', content: message.content.map((p) => (p.type === 'text' ? p.text : '')).join('\n\n') };
+  }
   if (message.role !== 'assistant') return message;
   const { reasoning: _reasoning, tool_calls, ...rest } = message;
   return tool_calls?.length ? { ...rest, tool_calls } : rest;

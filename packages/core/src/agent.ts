@@ -6,6 +6,7 @@ import { ExtensionsService } from './extensions.js';
 import { McpManager } from './mcp.js';
 import { PermissionService } from './permission-service.js';
 import { ProviderService } from './provider-service.js';
+import { WebService } from './web.js';
 
 export interface KhalidAgentOptions {
   /** Defaults to `KHALID_AGENT_HOME` or `~/.khalid_agent`. */
@@ -27,6 +28,7 @@ export class KhalidAgent {
   readonly providers: ProviderService;
   readonly permissions: PermissionService;
   readonly extensions: ExtensionsService;
+  readonly web: WebService;
   /** MCP connections, shared by every conversation in this process. */
   readonly mcp = new McpManager();
 
@@ -38,6 +40,7 @@ export class KhalidAgent {
     this.providers = new ProviderService(this.store, this.secrets, options.fetch);
     this.permissions = new PermissionService(this.store);
     this.extensions = new ExtensionsService(this.store);
+    this.web = new WebService(this.store, this.secrets, options.fetch);
   }
 
   static open(options: KhalidAgentOptions = {}): KhalidAgent {

@@ -1,9 +1,9 @@
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Command } from 'commander';
-import { HOOK_EVENTS, PROJECT_SETTINGS_FILE, loadSkills, type HookEvent, type McpServerConfig } from '@khalid-agent/core';
+import { HOOK_EVENTS, PROJECT_SETTINGS_FILE, SEARCH_PROVIDERS, loadSkills, type HookEvent, type McpServerConfig, type SearchProvider } from '@khalid-agent/core';
 import { getAgent } from '../context.js';
-import { confirm, isInteractive } from '../input.js';
+import { askSecret, confirm, isInteractive } from '../input.js';
 import { c, info, out, success, table, truncate, warn } from '../ui.js';
 
 const collect = (value: string, previous: string[]) => [...previous, value];
@@ -181,6 +181,49 @@ export function registerExtensionCommands(program: Command): void {
         : agent.extensions.removeHook('project', event as HookEvent, command, agent.project(process.cwd()).id);
       if (n) success(`Removed ${n} hook${n === 1 ? '' : 's'}`);
       else warn('No matching hook');
+    });
+
+  const web = program.command('web').description('web search for the agent (web_fetch needs no setup)');
+  web
+    .command('show', { isDefault: true })
+    .description('current search service')
+    .action(() => {
+      const v = getAgent().web.view();
+      if (!v.provider) {
+        out('Web search is off. The agent can still read pages with web_fetch.');
+        out(c.dim('  ka web set tavily --key        (free key: tavily.com)'));
+        out(c.dim('  ka web set brave --key         (free key: api-dashboard.search.brave.com)'));
+        out(c.dim('  ka web set searxng --url http://localhost:8080'));
+        return;
+      }
+      out(`Web search: ${c.bold(v.provider)}${v.url ? ` ${c.dim(v.url)}` : ''} ${c.dim(`· key: ${v.keyStatus}`)}`);
+    });
+  web
+    .command('set <provider>')
+    .description(`provider: ${SEARCH_PROVIDERS.join(', ')}`)
+    .option('--key [api-key]', 'API key (omit the value to be prompted)')
+    .option('--key-env <VAR>', 'read the key from this environment variable')
+    .option('--url <url>', 'SearXNG instance URL')
+    .action(async (provider: string, flags: { key?: string | boolean; keyEnv?: string; url?: string }) => {
+      let apiKey = typeof flags.key === 'string' ? flags.key : undefined;
+      if (flags.key === true) apiKey = await askSecret('API key');
+      const v = getAgent().web.configure({ provider: provider.toLowerCase() as SearchProvider, apiKey, apiKeyEnv: flags.keyEnv, url: flags.url });
+      success(`Web search: ${v.provider} — try it with: ka web test`);
+    });
+  web
+    .command('off')
+    .description('turn web search off')
+    .action(() => {
+      getAgent().web.configure(null);
+      success('Web search is off');
+    });
+  web
+    .command('test [query...]')
+    .description('run a search')
+    .action(async (query: string[]) => {
+      const results = await getAgent().web.search(query.join(' ') || 'Khalid_Agent OpenAI compatible API', 5);
+      if (!results.length) return out('No results.');
+      for (const r of results) out(`${c.bold(r.title)}\n  ${c.cyan(r.url)}\n  ${c.dim(truncate(r.snippet, 160))}`);
     });
 
   program

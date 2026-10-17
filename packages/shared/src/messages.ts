@@ -85,6 +85,17 @@ export interface ChatRequest {
   extraBody?: Record<string, unknown>;
 }
 
+/** A file attached to a user message. */
+export interface Attachment {
+  name: string;
+  mimeType: string;
+  kind: 'image' | 'text';
+  /** A data: URL for images; the file's text for text files. */
+  data: string;
+  /** Bytes on disk (for display). */
+  size: number;
+}
+
 /** Plain-text view of a message (used for search, titles and exports). */
 export function messageText(message: ChatMessage): string {
   const { content } = message;

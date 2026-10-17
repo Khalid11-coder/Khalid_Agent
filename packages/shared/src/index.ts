@@ -3,4 +3,4 @@ export * from './providers.js';
 export * from './sessions.js';
 
 export const APP_NAME = 'Khalid_Agent';
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.2.0';

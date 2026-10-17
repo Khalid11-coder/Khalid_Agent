@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import type { SessionSummary } from '@khalid-agent/shared';
+import type { Attachment, SessionSummary } from '@khalid-agent/shared';
+import { buildContent } from './attachments';
 import type {
   ApprovalAnswer,
   ApprovalPrompt,
@@ -70,7 +71,10 @@ interface AppState {
   lastTurn: Record<string, TurnSummary | undefined>;
   turnError: Record<string, string | undefined>;
   settingsTab: SettingsTab | null;
+  newProjectOpen: boolean;
   draft: string;
+  /** Files waiting to be sent with the next message. */
+  draftAttachments: Attachment[];
   toasts: Toast[];
 }
 
@@ -92,7 +96,9 @@ export const useApp = create<AppState>(() => ({
   lastTurn: {},
   turnError: {},
   settingsTab: null,
+  newProjectOpen: false,
   draft: '',
+  draftAttachments: [],
   toasts: [],
 }));
 
@@ -180,6 +186,25 @@ export async function newChat(projectId = get().activeProjectId): Promise<void> 
   set({ activeProjectId: projectId, activeSessionId: detail.session.id, detail });
 }
 
+export async function renameSession(sessionId: string, title: string): Promise<void> {
+  const detail = await api.call('sessions.rename', sessionId, title);
+  if (get().activeSessionId === sessionId) set({ detail });
+  if (detail.session.projectId) await refreshSessions(detail.session.projectId);
+}
+
+/** Deletes a chat; if it was open, moves to the most recent remaining one (or a fresh chat). */
+export async function deleteSession(sessionId: string): Promise<void> {
+  const projectId = Object.entries(get().sessions).find(([, list]) => list.some((s) => s.id === sessionId))?.[0] ?? get().activeProjectId;
+  await api.call('sessions.remove', sessionId);
+  set((s) => ({ approvals: s.approvals.filter((a) => a.sessionId !== sessionId) }));
+  if (!projectId) return;
+  await refreshSessions(projectId);
+  if (get().activeSessionId !== sessionId) return;
+  const next = get().sessions[projectId]?.find((s) => s.messageCount > 0);
+  if (next) await openSession(next.id);
+  else await newChat(projectId);
+}
+
 export function adoptDetail(detail: SessionDetail): void {
   set({ activeSessionId: detail.session.id, detail });
   if (detail.session.projectId) void refreshSessions(detail.session.projectId);
@@ -187,7 +212,9 @@ export function adoptDetail(detail: SessionDetail): void {
 
 // ---------- chat ----------
 
+/** Sends `text` with the pending attachments (they are restored if sending fails). */
 export async function sendMessage(text: string): Promise<boolean> {
+  const attachments = get().draftAttachments;
   let { activeSessionId: sessionId } = get();
   const { ui, activeProjectId } = get();
   if (!sessionId) {
@@ -215,7 +242,7 @@ export async function sendMessage(text: string): Promise<boolean> {
                 id: -Date.now(),
                 sessionId: id,
                 seq: (s.detail.messages.at(-1)?.seq ?? 0) + 1,
-                message: { role: 'user', content: text },
+                message: { role: 'user', content: buildContent(text, attachments) },
                 model: null,
                 promptTokens: null,
                 completionTokens: null,
@@ -229,11 +256,12 @@ export async function sendMessage(text: string): Promise<boolean> {
         }
       : {},
   );
+  set({ draftAttachments: [] });
   try {
-    await api.call('chat.send', id, text, { mode: ui.mode, tools: ui.tools });
+    await api.call('chat.send', id, text, { mode: ui.mode, tools: ui.tools }, attachments);
     return true;
   } catch (err) {
-    set((s) => ({ running: { ...s.running, [id]: false } }));
+    set((s) => ({ running: { ...s.running, [id]: false }, draftAttachments: [...attachments, ...s.draftAttachments] }));
     toast(err instanceof Error ? err.message : String(err), 'error');
     await refreshDetail(id);
     return false;
@@ -348,4 +376,17 @@ export function subscribe(): () => void {
     }),
   ];
   return () => offs.forEach((off) => off());
+}
+
+const MAX_ATTACHMENTS = 10;
+
+export function addAttachments(items: Attachment[]): void {
+  const current = get().draftAttachments;
+  const room = MAX_ATTACHMENTS - current.length;
+  if (items.length > room) toast(`Up to ${MAX_ATTACHMENTS} attachments per message`, 'error');
+  set({ draftAttachments: [...current, ...items.slice(0, Math.max(0, room))] });
+}
+
+export function removeAttachment(index: number): void {
+  set((s) => ({ draftAttachments: s.draftAttachments.filter((_, i) => i !== index) }));
 }

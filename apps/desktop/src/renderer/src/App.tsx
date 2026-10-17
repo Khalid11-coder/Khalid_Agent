@@ -1,6 +1,7 @@
 import { FolderPlus, Plug } from 'lucide-react';
 import { useEffect, type ReactNode } from 'react';
 import { ChatView } from './components/ChatView';
+import { NewProjectDialog } from './components/NewProject';
 import { Settings } from './components/Settings';
 import { Sidebar } from './components/Sidebar';
 import { Button, Spinner, cx } from './components/ui';
@@ -61,6 +62,7 @@ export function App() {
   const detail = useApp((s) => s.detail);
   const projects = useApp((s) => s.projects);
   const settingsTab = useApp((s) => s.settingsTab);
+  const newProjectOpen = useApp((s) => s.newProjectOpen);
   useDocumentSettings();
 
   useEffect(() => {
@@ -99,10 +101,13 @@ export function App() {
         title={t('pickProjectTitle')}
         body={t('pickProjectBody')}
         action={
-          <Button variant="primary" onClick={() => void openFolder()}>
-            <FolderPlus size={15} />
-            {t('openFolder')}
-          </Button>
+          <div className="flex gap-2">
+            <Button variant="primary" onClick={() => useApp.setState({ newProjectOpen: true })}>
+              <FolderPlus size={15} />
+              {t('newProject')}
+            </Button>
+            <Button onClick={() => void openFolder()}>{t('openFolder')}</Button>
+          </div>
         }
       />
     );
@@ -115,6 +120,7 @@ export function App() {
       {(projects.length > 0 || providers.length > 0) && <Sidebar />}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-bg">{main}</main>
       {settingsTab && <Settings tab={settingsTab} />}
+      {newProjectOpen && <NewProjectDialog />}
       <Toasts />
     </div>
   );

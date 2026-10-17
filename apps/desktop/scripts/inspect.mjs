@@ -53,5 +53,13 @@ if (process.argv.includes('--reload')) {
 }
 const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
 console.log('RESULT:', JSON.stringify(result.result?.result?.value ?? result.result, null, 2));
+// --shot file.png: screenshot of the page itself (works while the window is in the background).
+const shotIndex = process.argv.indexOf('--shot');
+if (shotIndex > 0) {
+  const { writeFileSync } = await import('node:fs');
+  const shot = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(process.argv[shotIndex + 1], Buffer.from(shot.result.data, 'base64'));
+  console.log(`Saved ${process.argv[shotIndex + 1]}`);
+}
 for (const l of logs) console.log(l);
 ws.close();
