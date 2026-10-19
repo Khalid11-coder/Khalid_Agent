@@ -1,4 +1,4 @@
-import { ArrowUp, ClipboardCopy, FileText, GitBranch, Layers, GitFork, ListTodo, MoreHorizontal, Paperclip, Sparkles, Square, Trash2, Undo2, Wrench, X } from 'lucide-react';
+import { ArrowUp, ChevronDown, ClipboardCopy, FileText, GitBranch, Layers, GitFork, ListTodo, MoreHorizontal, Paperclip, Sparkles, Square, Trash2, Undo2, Wrench, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PermissionMode, RewindView, SessionNodeView } from '../../../shared/api';
 import { fileToAttachment, formatSize } from '../attachments';
@@ -175,14 +175,40 @@ function Header({ onTree }: { onTree: () => void }) {
   );
 }
 
+/** The session's task list, floating in the top corner on the reading-end side (left in Arabic, right in English). */
+function TasksPanel() {
+  const t = useT();
+  const todos = useApp((s) => s.detail?.todos) ?? [];
+  const done = todos.filter((x) => x.status === 'completed').length;
+  const allDone = todos.length > 0 && done === todos.length;
+  const [open, setOpen] = useState(!allDone);
+  // Folds itself away once everything is done, and opens again when new work arrives.
+  useEffect(() => setOpen(!allDone), [allDone]);
+  if (todos.length === 0) return null;
+  return (
+    <div className="absolute end-5 top-[4.25rem] z-10 flex max-h-[45%] w-72 max-w-[calc(100%-2.5rem)] flex-col rounded-xl border border-line bg-panel/95 shadow-lg backdrop-blur">
+      <button type="button" onClick={() => setOpen(!open)} className="flex shrink-0 items-center gap-2 px-3.5 py-2.5 text-[12.5px] font-medium text-muted hover:text-fg">
+        <ListTodo size={14} />
+        <span className="flex-1 text-start">
+          {t('todos')} · {done}/{todos.length}
+        </span>
+        <ChevronDown size={14} className={cx('transition', !open && 'rotate-180')} />
+      </button>
+      {open && (
+        <div className="min-h-0 overflow-y-auto border-t border-line px-3.5 py-2.5">
+          <TodoList todos={todos} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Composer() {
   const t = useT();
   const draft = useApp((s) => s.draft);
   const detail = useApp((s) => s.detail);
   const running = useApp((s) => (s.activeSessionId ? Boolean(s.running[s.activeSessionId]) : false));
-  const [showTodos, setShowTodos] = useState(true);
   const area = useRef<HTMLTextAreaElement>(null);
-  const todos = detail?.todos ?? [];
   const noModel = detail ? !detail.modelRef : false;
 
   useEffect(() => {
@@ -217,24 +243,9 @@ function Composer() {
     for (const e of errors) toast(e, 'error');
   };
 
-  const openTodos = todos.filter((x) => x.status !== 'completed').length;
-
   return (
     <div className="shrink-0 px-6 pb-5">
       <div className="mx-auto max-w-3xl">
-        {todos.length > 0 && (
-          <div className="mb-2 rounded-xl border border-line bg-panel px-3.5 py-2.5">
-            <button type="button" onClick={() => setShowTodos(!showTodos)} className="flex w-full items-center gap-2 text-[12.5px] font-medium text-muted">
-              <ListTodo size={14} />
-              {t('todos')} · {todos.length - openTodos}/{todos.length}
-            </button>
-            {showTodos && (
-              <div className="mt-2">
-                <TodoList todos={todos} />
-              </div>
-            )}
-          </div>
-        )}
         <div
           className={cx(
             'rounded-2xl border bg-panel p-2 shadow-sm transition focus-within:border-accent/60',
@@ -453,8 +464,9 @@ export function ChatView() {
   const empty = detail.messages.length === 0;
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <Header onTree={() => setTreeOpen(true)} />
+      <TasksPanel />
       {empty ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 px-8 text-center">
           <div className="mb-2 flex size-12 items-center justify-center rounded-2xl bg-accent-soft text-accent">
