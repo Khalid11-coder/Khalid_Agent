@@ -41,11 +41,31 @@ const AGENT_GUIDELINES = [
   '- You can read and search the project, edit files and run shell commands. Use the tools to check facts instead of guessing.',
   '- Read a file before changing it. Prefer edit_file for changes to existing files; use write_file for new files or full rewrites.',
   '- Keep changes minimal and consistent with the surrounding code. Do not reformat unrelated code.',
-  '- For tasks with several steps, keep a todo list with todo_write and update it as you go.',
+  '- For tasks with several steps, keep a todo list with todo_write. Mark each step completed as soon as it is done; do not finish your reply while steps are still open (complete them, or update the list if plans changed).',
+  '- Only say that a file was created or changed after a tool call did it and reported success. If you could not do something, say so plainly instead of describing it as done.',
+  '- When the user asks you only to read, review or explain, do not change any files.',
   '- After changing code, verify it (build, tests or a quick run) when you can.',
   '- If a tool call is denied, do not retry it unchanged: ask the user or take another approach.',
   '- Finish with a short summary of what you did and anything left to do.',
 ].join('\n');
+
+/** Pitfalls of the shell the commands run in (models often write bash or cmd.exe syntax). */
+export function shellNotes(shell: string): string | null {
+  if (!/powershell/i.test(shell)) return null;
+  const legacy = /5\.1|windows powershell/i.test(shell);
+  return [
+    `# Shell notes (${shell})`,
+    legacy ? '- Chain commands with `;` — `&&` and `||` do not exist in this version. To run B only if A succeeded: `A; if ($?) { B }`.' : '',
+    '- This is PowerShell, not cmd.exe or bash: `cd /d`, `dir /b`, `ls -la`, `rd /s` and `2>nul` fail. Use `Set-Location "D:\\path"`, `Get-ChildItem -Name`, `Get-ChildItem -Force`, `Remove-Item -Recurse -Force`, `2>$null`.',
+    '- Quote paths that contain spaces. Relative paths start from the working directory; use absolute paths for anything outside it.',
+    legacy
+      ? '- Create and edit files with write_file / edit_file, never with `>`, `Out-File` or `Set-Content`: in this version they write UTF-16 or the ANSI code page, which breaks Arabic text and most file formats.'
+      : '- Create and edit files with write_file / edit_file rather than shell redirection.',
+    '- For multi-line scripts (Python, Node), write a script file with write_file and run it; long `python -c "..."` one-liners break on PowerShell quoting.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
 
 const PLAN_MODE = [
   '# Plan mode',
@@ -74,6 +94,8 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
       .join('\n'),
   ];
   if (input.agentic) sections.push(AGENT_GUIDELINES);
+  const notes = input.agentic && input.shell ? shellNotes(input.shell) : null;
+  if (notes) sections.push(notes);
   if (input.planMode) sections.push(PLAN_MODE);
   if (input.memory) sections.push(input.memory);
 

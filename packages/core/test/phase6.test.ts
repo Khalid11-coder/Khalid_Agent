@@ -104,6 +104,7 @@ describe('context compaction', () => {
   it('compacts and retries when the provider reports an overflow', async () => {
     agent.providers.add({ name: 'unknown', baseUrl: mock.url });
     agent.providers.addModel('unknown', 'mock-small'); // no context size known → 32k assumed
+    agent.providers.removeModel('mock', 'mock-small'); // …and none to borrow from another provider
     const convo = agent.startConversation({ cwd: projectDir, model: 'unknown/mock-small' });
     const events: AgentEvent[] = [];
     for (let i = 0; i < 6; i++) await convo.send(`message ${i} ${'lorem ipsum '.repeat(60)}`, { tools, onEvent: (e) => events.push(e) });

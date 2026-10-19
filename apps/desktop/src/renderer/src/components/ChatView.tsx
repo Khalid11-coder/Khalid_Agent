@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronDown, ClipboardCopy, FileText, GitBranch, Layers, GitFork, ListTodo, MoreHorizontal, Paperclip, Sparkles, Square, Trash2, Undo2, Wrench, X } from 'lucide-react';
+import { ArrowUp, ChevronDown, ClipboardCopy, FileText, GitBranch, Layers, GitFork, ListTodo, MessageSquare, MoreHorizontal, Paperclip, Sparkles, Square, Trash2, Undo2, Wrench, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PermissionMode, RewindView, SessionNodeView } from '../../../shared/api';
 import { fileToAttachment, formatSize } from '../attachments';
@@ -127,7 +127,12 @@ function Header({ onTree }: { onTree: () => void }) {
           { value: 'plan', label: t('modePlan'), title: t('modePlanHint') },
         ]}
       />
-      <IconButton label={ui.tools ? t('tools') : t('toolsOffHint')} onClick={() => void setUi({ tools: !ui.tools })} className={ui.tools ? 'text-accent' : ''}>
+      <IconButton
+        label={ui.tools ? t('toolsOnHint') : t('toolsOffHint')}
+        onClick={() => void setUi({ tools: !ui.tools })}
+        tone={ui.tools ? 'active' : 'default'}
+        aria-pressed={ui.tools}
+      >
         <Wrench size={16} />
       </IconButton>
 
@@ -210,6 +215,7 @@ function Composer() {
   const running = useApp((s) => (s.activeSessionId ? Boolean(s.running[s.activeSessionId]) : false));
   const area = useRef<HTMLTextAreaElement>(null);
   const noModel = detail ? !detail.modelRef : false;
+  const toolsOn = useApp((s) => s.ui.tools);
 
   useEffect(() => {
     const el = area.current;
@@ -246,6 +252,16 @@ function Composer() {
   return (
     <div className="shrink-0 px-6 pb-5">
       <div className="mx-auto max-w-3xl">
+        {!toolsOn && (
+          <div className="mb-2 flex items-center gap-2 rounded-xl border border-warn/30 bg-warn/8 px-3.5 py-2 text-[12.5px] text-warn">
+            <MessageSquare size={14} className="shrink-0" />
+            <span className="flex-1">{t('chatOnlyNote')}</span>
+            <button type="button" onClick={() => void setUi({ tools: true })} className="flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 font-medium hover:bg-warn/12">
+              <Wrench size={13} />
+              {t('enableTools')}
+            </button>
+          </div>
+        )}
         <div
           className={cx(
             'rounded-2xl border bg-panel p-2 shadow-sm transition focus-within:border-accent/60',

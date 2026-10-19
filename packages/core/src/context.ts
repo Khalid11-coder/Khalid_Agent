@@ -123,12 +123,44 @@ export const SUMMARY_INSTRUCTIONS = [
   'Keep exact names, paths, commands and numbers. Omit chit-chat. Write in the language the user writes in.',
 ].join('\n');
 
-export function summaryRequest(previousSummary: string | null, transcript: string): ChatMessage[] {
+const SUMMARY_NOW =
+  'Now write the summary of the conversation above, using the sections listed in your instructions. ' +
+  'Do not continue the conversation, do not answer the user and do not call tools: reply with the summary only.';
+
+export function summaryRequest(previousSummary: string | null, transcript: string, retry = false): ChatMessage[] {
   const body = previousSummary
     ? `Summary of the conversation before this part:\n${previousSummary}\n\nConversation to add to it:\n${transcript}`
     : `Conversation:\n${transcript}`;
+  // Weak models tend to continue a transcript instead of summarizing it; the closing line keeps them on task.
+  const closing = retry ? `Your previous reply was not a summary. ${SUMMARY_NOW}` : SUMMARY_NOW;
   return [
     { role: 'system', content: SUMMARY_INSTRUCTIONS },
-    { role: 'user', content: body },
+    { role: 'user', content: `${body}\n\n---\n${closing}` },
   ];
+}
+
+/**
+ * Rejects replies that are not a summary — e.g. a model echoing a "→ tool(...)" line from the transcript.
+ * A bad summary is worse than none: it replaces the history, and the agent forgets the task.
+ */
+export function isUsableSummary(summary: string): boolean {
+  const text = summary.trim();
+  if (text.length < 120) return false;
+  if (/^(→|\[assistant\]|\[user\]|\[result of)/.test(text)) return false;
+  return (text.match(/^#{1,3} /gm) ?? []).length >= 2;
+}
+
+/** "free/deepseek-v4.1-flash:free" → "deepseek-v4.1-flash": the model's name without provider prefixes or variants. */
+export function modelBaseName(modelId: string): string {
+  return (modelId.split('/').at(-1) ?? modelId).replace(/:[^:]*$/, '').toLowerCase();
+}
+
+/**
+ * The context window of a model whose provider does not report one, borrowed from the same model listed by
+ * another provider (gateways often re-host models under prefixed ids). The smallest known value wins.
+ */
+export function inferContextWindow(modelId: string, known: { modelId: string; contextWindow: number | null }[]): number | null {
+  const base = modelBaseName(modelId);
+  const windows = known.filter((m) => m.contextWindow && modelBaseName(m.modelId) === base).map((m) => m.contextWindow!);
+  return windows.length ? Math.min(...windows) : null;
 }

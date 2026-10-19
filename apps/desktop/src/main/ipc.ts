@@ -4,6 +4,7 @@ import {
   cleanMemory,
   readAttachment,
   createProjectFolder,
+  existingProjectMarkers,
   loadSkills,
   formatModelRef,
   readProjectRulesFile,
@@ -180,6 +181,7 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
     'projects.list': () => store.projects.list().map(projectView),
     'projects.open': (path) => projectView(agent.project(path)),
     'projects.defaultParent': () => store.settings.get<string>(LAST_PARENT_KEY) ?? app.getPath('documents'),
+    'projects.markers': (dir) => existingProjectMarkers(dir),
     'projects.create': async (parent, name, options) => {
       const result = await createProjectFolder(parent, name, options);
       store.settings.set(LAST_PARENT_KEY, parent);

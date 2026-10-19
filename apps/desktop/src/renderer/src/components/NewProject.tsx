@@ -1,4 +1,4 @@
-import { FolderPlus } from 'lucide-react';
+import { FolderOpen, FolderPlus, TriangleAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useT } from '../i18n';
 import { api, refreshProjects, selectProject, toast, useApp } from '../store';
@@ -16,11 +16,30 @@ export function NewProjectDialog() {
   const [instructions, setInstructions] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [markers, setMarkers] = useState<string[]>([]);
   const close = () => useApp.setState({ newProjectOpen: false });
 
   useEffect(() => {
     void api.call('projects.defaultParent').then(setParent);
   }, []);
+
+  // The location itself already holds a project: "New project" would bury a new empty folder inside it.
+  useEffect(() => {
+    if (!parent.trim()) return setMarkers([]);
+    const timer = setTimeout(() => void api.call('projects.markers', parent).then(setMarkers, () => setMarkers([])), 250);
+    return () => clearTimeout(timer);
+  }, [parent]);
+
+  const openParent = async () => {
+    try {
+      const project = await api.call('projects.open', parent);
+      await refreshProjects();
+      await selectProject(project.id);
+      close();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const trimmed = name.trim();
   const invalid = trimmed && (INVALID.test(trimmed) || /[. ]$/.test(trimmed)) ? t('projectNameInvalid') : null;
@@ -82,6 +101,19 @@ export function NewProjectDialog() {
           </div>
         </Field>
         {preview && <p className="ltr-block truncate rounded-lg bg-panel2 px-3 py-2 font-mono text-[12px] text-muted">{preview}</p>}
+        {markers.length > 0 && (
+          <div className="space-y-2 rounded-lg border border-warn/30 bg-warn/8 px-3 py-2.5 text-[13px]">
+            <p className="flex items-start gap-2 text-warn">
+              <TriangleAlert size={15} className="mt-0.5 shrink-0" />
+              <span>{t('existingProjectHere')}</span>
+            </p>
+            <p className="ltr-block truncate font-mono text-[11.5px] text-muted">{markers.join('  ·  ')}</p>
+            <Button onClick={() => void openParent()}>
+              <FolderOpen size={14} />
+              {t('openThisFolder')}
+            </Button>
+          </div>
+        )}
         <label className="flex items-center gap-2 text-[13.5px]">
           <input type="checkbox" checked={git} onChange={(e) => setGit(e.target.checked)} />
           {t('initGit')}

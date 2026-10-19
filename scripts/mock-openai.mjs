@@ -91,7 +91,17 @@ export function startMockServer(options = {}) {
     const toolsModel = model === 'mock-tools' || model === 'mock-small';
     if (isSummaryRequest) {
       const merged = userText.includes('Summary of the conversation before this part') ? ' (merged with the previous summary)' : '';
-      text = `## Goal\nThe user is testing Khalid_Agent.${merged}\n## Latest request\n${short(userText.split('\n').slice(-1)[0] ?? '')}`;
+      const retry = userText.includes('Your previous reply was not a summary');
+      // "BAD-SUMMARY" in the conversation: echo a transcript line like a weak model would (once, or always).
+      if (userText.includes('BAD-SUMMARY-ALWAYS') || (userText.includes('BAD-SUMMARY') && !retry)) {
+        text = '→ read_file({"path": "src/WorldBuilder.lua"})';
+      } else {
+        text = [
+          `## Goal\nThe user is testing Khalid_Agent.${merged}`,
+          `## Current state\nThe conversation so far (${userText.length} characters) was summarized by the mock server.`,
+          '## Next steps\nContinue with the latest request.',
+        ].join('\n');
+      }
     } else if (isTitleRequest) {
       // Quoted with a trailing period, so callers must clean it up.
       const words = userText.replace(/^User:\s*/, '').split('\n')[0].split(/\s+/).slice(0, 3).join(' ');

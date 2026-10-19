@@ -269,6 +269,8 @@ export interface ApiMethods {
   'projects.open': (path: string) => ProjectView;
   /** Where new projects go by default: the last location used, else Documents. */
   'projects.defaultParent': () => string;
+  /** Names in `dir` that show it is already a project (empty if none): "New project" there is likely a mistake. */
+  'projects.markers': (dir: string) => string[];
   /** Creates <parent>/<name> and opens it as a project. */
   'projects.create': (parent: string, name: string, options: { git: boolean; instructions: boolean }) => ProjectView & { warnings: string[] };
 

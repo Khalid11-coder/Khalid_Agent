@@ -34,7 +34,23 @@ export function Button({
   );
 }
 
-export function IconButton({ className, label, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
+// Colors go through `tone`, not className: two text colors on one element resolve by stylesheet order, not
+// class order, so a color passed in className would lose to the default.
+const ICON_TONES = {
+  default: 'text-muted hover:bg-panel2 hover:text-fg',
+  /** A toggle that is on. */
+  active: 'bg-accent-soft text-accent hover:bg-accent-soft hover:text-accent',
+  danger: 'text-bad hover:bg-bad/10',
+  /** Muted until hovered, then red. */
+  dangerHover: 'text-muted hover:bg-bad/10 hover:text-bad',
+};
+
+export function IconButton({
+  className,
+  label,
+  tone = 'default',
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; tone?: keyof typeof ICON_TONES }) {
   return (
     <button
       type="button"
@@ -42,7 +58,8 @@ export function IconButton({ className, label, ...props }: ButtonHTMLAttributes<
       aria-label={label}
       {...props}
       className={cx(
-        'inline-flex size-8 items-center justify-center rounded-lg text-muted transition hover:bg-panel2 hover:text-fg',
+        'inline-flex size-8 items-center justify-center rounded-lg transition',
+        ICON_TONES[tone],
         'disabled:pointer-events-none disabled:opacity-40',
         className,
       )}

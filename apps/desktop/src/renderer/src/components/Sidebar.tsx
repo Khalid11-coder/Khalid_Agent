@@ -85,7 +85,7 @@ function ChatItem({ session, active, running, lang }: { session: SessionSummary;
       </button>
       {mode === 'confirm' ? (
         <>
-          <IconButton label={t('deleteChat')} className="size-6 text-bad hover:text-bad" onClick={() => void attempt(() => deleteSession(session.id))}>
+          <IconButton label={t('deleteChat')} tone="danger" className="size-6" onClick={() => void attempt(() => deleteSession(session.id))}>
             <Check size={14} />
           </IconButton>
           <IconButton label={t('cancel')} className="size-6" onClick={() => setMode('view')}>
@@ -111,7 +111,7 @@ function ChatItem({ session, active, running, lang }: { session: SessionSummary;
               <Pencil size={12} />
             </IconButton>
             {!running && (
-              <IconButton label={t('deleteChat')} className="size-6 hover:text-bad" onClick={() => setMode('confirm')}>
+              <IconButton label={t('deleteChat')} tone="dangerHover" className="size-6" onClick={() => setMode('confirm')}>
                 <Trash2 size={12} />
               </IconButton>
             )}

@@ -153,7 +153,8 @@ export const runCommandTool = defineTool<{ command: string; timeout_ms?: number 
   description:
     `Run a shell command in the project folder and return its combined stdout/stderr and exit code. ` +
     `Shell: ${SHELL.label} on ${process.platform}. Commands are non-interactive (no stdin): never start editors, ` +
-    `pagers, REPLs or servers that do not exit. Default timeout ${DEFAULT_TIMEOUT_MS / 1000}s, max ${MAX_TIMEOUT_MS / 1000}s.`,
+    `pagers, REPLs or servers that do not exit. Default timeout ${DEFAULT_TIMEOUT_MS / 1000}s, max ${MAX_TIMEOUT_MS / 1000}s.` +
+    (SHELL.label === 'Windows PowerShell 5.1' ? ' PowerShell syntax only: chain with `;` (no `&&`), no `cd /d` or `dir /b`.' : ''),
   parameters: {
     type: 'object',
     properties: {

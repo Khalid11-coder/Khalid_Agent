@@ -35,7 +35,9 @@ import {
   chooseCut,
   contextBudget,
   estimateTokens,
+  inferContextWindow,
   isContextOverflow,
+  isUsableSummary,
   messagesTokens,
   renderTranscript,
   summaryRequest,
@@ -186,6 +188,43 @@ function isToolsUnsupported(err: unknown): boolean {
   );
 }
 
+const todoLines = (todos: Todo[]) => todos.map((t) => `- [${t.status}] ${t.content}`).join('\n');
+
+/** The current task list for the system prompt, so it survives compaction. */
+function todoPromptSection(todos: Todo[]): string {
+  return [
+    '# Your task list (todo_write)',
+    todoLines(todos),
+    'Keep it accurate: mark each step completed as soon as it is done, and never say the work is finished while steps are still open.',
+  ].join('\n');
+}
+
+/** Sent when the model ends its reply while its task list still has open steps (once per turn). */
+function openTasksReminder(open: Todo[]): string {
+  return [
+    '(Automatic reminder from Khalid_Agent, not from the user.) You ended your reply, but your task list still has unfinished steps:',
+    todoLines(open),
+    'If the work is not finished, continue it now. If these steps are done or no longer needed, update the list with todo_write. ' +
+      'Then give your final answer. Do not claim that something is done unless a tool call in this conversation actually did it.',
+  ].join('\n');
+}
+
+/**
+ * Joins an assistant message without tool calls to the assistant message after it. That pair occurs when a
+ * reply was followed by more work in the same turn (see openTasksReminder); strict APIs reject the pair.
+ */
+function mergeAssistantRuns(history: ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  for (const m of history) {
+    const prev = out.at(-1);
+    if (m.role === 'assistant' && prev?.role === 'assistant' && !prev.tool_calls?.length) {
+      const content = [prev.content, m.content].filter(Boolean).join('\n\n');
+      out[out.length - 1] = { ...m, content: content || null };
+    } else out.push(m);
+  }
+  return out;
+}
+
 function parseArguments(raw: string): unknown {
   const text = raw.trim();
   if (!text) return {};
@@ -294,7 +333,15 @@ export class Conversation {
   }
 
   /** The exact messages sent to the model for the next call. */
-  buildMessages(options: { tools?: Tool[]; toolMode?: 'native' | 'xml'; planMode?: boolean } = {}): ChatMessage[] {
+  buildMessages(
+    options: {
+      tools?: Tool[];
+      toolMode?: 'native' | 'xml';
+      planMode?: boolean;
+      /** A note for the model placed right after the message `afterSeq` (not stored; lasts for the turn). */
+      reminder?: { afterSeq: number; text: string };
+    } = {},
+  ): ChatMessage[] {
     const tools = options.tools ?? [];
     const project = this.current.projectId ? this.agent.store.projects.get(this.current.projectId) : null;
     let system = buildSystemPrompt({
@@ -308,6 +355,10 @@ export class Conversation {
     });
     if (tools.some((t) => t.name === 'use_skill')) system += `\n\n${skillsPromptSection(loadSkills(this.agent.dataDir, this.cwd))}`;
     if (tools.length && options.toolMode === 'xml') system += `\n\n${xmlToolInstructions(tools)}`;
+    // The task list lives in old todo_write calls, which compaction summarizes away: repeat it here.
+    if (tools.some((t) => t.name === 'todo_write') && this.todos.some((t) => t.status !== 'completed')) {
+      system += `\n\n${todoPromptSection(this.todos)}`;
+    }
 
     // After a compaction the model sees the summary instead of the messages it covers.
     const compaction = this.agent.store.compactions.latest(this.id);
@@ -316,7 +367,13 @@ export class Conversation {
       system += `\n\n# Summary of the earlier conversation\nEarlier messages were summarized to fit the context window:\n\n${compaction.summary}`;
     }
 
-    let history = repairToolHistory(visible.map((m) => m.message));
+    let raw = visible.map((m) => m.message);
+    const reminder = options.reminder;
+    if (reminder) {
+      const at = visible.findIndex((m) => m.seq === reminder.afterSeq);
+      if (at >= 0) raw = [...raw.slice(0, at + 1), { role: 'user', content: reminder.text }, ...raw.slice(at + 1)];
+    }
+    let history = repairToolHistory(mergeAssistantRuns(raw));
     // Without native tools in the request, tool traffic must be plain text or strict APIs reject it.
     if (!tools.length || options.toolMode === 'xml') history = toXmlHistory(history);
     // Strict APIs want a user message first; after a mid-turn cut the kept part may start with the assistant.
@@ -329,8 +386,16 @@ export class Conversation {
     return this.agent.store.compactions.list(this.id);
   }
 
+  /**
+   * The model's window: what its provider reports; else the same model listed by another provider; else the
+   * user's default for unknown models (Settings), else 32k. Guessing too small makes compaction run constantly.
+   */
   contextBudget(model: ResolvedModel = this.model()): ContextBudget {
-    return contextBudget(model.info, this.agent.store.settings.get<number>(CONTEXT_WINDOW_KEY) ?? DEFAULT_CONTEXT_WINDOW);
+    const fallback =
+      inferContextWindow(model.modelId, this.agent.store.models.list()) ??
+      this.agent.store.settings.get<number>(CONTEXT_WINDOW_KEY) ??
+      DEFAULT_CONTEXT_WINDOW;
+    return contextBudget(model.info, fallback);
   }
 
   /** Estimated prompt tokens of a request (messages plus tool definitions). */
@@ -362,15 +427,26 @@ export class Conversation {
 
     // ~3 characters per token leaves the summarizer room for its own answer.
     const transcript = renderTranscript(covered, Math.floor(usable * 0.6 * 3));
-    const result = await providers
-      .client(model.provider)
-      .complete(
-        { model: model.modelId, messages: summaryRequest(previous?.summary ?? null, transcript), maxTokens: Math.min(4000, budget.reserve), temperature: 0.2 },
-        options.signal,
-      );
-    if (result.usage) store.sessions.addUsage(this.id, result.usage.promptTokens, result.usage.completionTokens, computeCost(result.usage, model));
-    const summary = (typeof result.message.content === 'string' ? result.message.content : '').trim();
-    if (!summary || result.finishReason === 'aborted') throw new Error('Compaction failed: the model returned no summary');
+    const summarize = async (retry: boolean): Promise<string> => {
+      const result = await providers
+        .client(model.provider)
+        .complete(
+          {
+            model: model.modelId,
+            messages: summaryRequest(previous?.summary ?? null, transcript, retry),
+            maxTokens: Math.min(4000, budget.reserve),
+            temperature: 0.2,
+          },
+          options.signal,
+        );
+      if (result.usage) store.sessions.addUsage(this.id, result.usage.promptTokens, result.usage.completionTokens, computeCost(result.usage, model));
+      if (result.finishReason === 'aborted') throw new Error('Compaction cancelled');
+      return (typeof result.message.content === 'string' ? result.message.content : '').trim();
+    };
+    // One retry for a reply that is not a summary; after that the history is left as it is.
+    let summary = await summarize(false);
+    if (!isUsableSummary(summary)) summary = await summarize(true);
+    if (!isUsableSummary(summary)) throw new Error('Compaction failed: the model did not return a usable summary');
 
     const compaction = store.compactions.add({ sessionId: this.id, uptoSeq: covered.at(-1)!.seq, summary, tokensBefore, model: model.ref });
     options.onEvent?.({ type: 'compaction_end', reason, uptoSeq: compaction.uptoSeq, tokensBefore, tokensAfter: estimateTokens(summary) });
@@ -502,6 +578,8 @@ export class Conversation {
     let toolCalls = 0;
     let produced = false;
     let overflowRetried = false;
+    let compactionFailed = false;
+    let reminder: { afterSeq: number; text: string } | undefined;
 
     for (;;) {
       if (steps >= maxSteps) {
@@ -515,13 +593,16 @@ export class Conversation {
       const xml = tools.length > 0 && toolMode === 'xml';
       const filter = xml ? new ToolCallTextFilter() : null;
       try {
-        let messages = this.buildMessages({ tools, toolMode, planMode: mode === 'plan' });
-        if (options.autoCompact !== false && this.estimateRequest(messages, tools) > this.contextBudget(model).trigger) {
+        const build = () => this.buildMessages({ tools, toolMode, planMode: mode === 'plan', reminder });
+        let messages = build();
+        if (options.autoCompact !== false && !compactionFailed && this.estimateRequest(messages, tools) > this.contextBudget(model).trigger) {
           try {
-            if (await this.compact({ signal, onEvent: emit, reason: 'auto' })) messages = this.buildMessages({ tools, toolMode, planMode: mode === 'plan' });
+            if (await this.compact({ signal, onEvent: emit, reason: 'auto' })) messages = build();
           } catch (err) {
             if (signal.aborted) throw err;
-            // Not fatal: try the request uncompacted (the overflow retry below may still rescue it).
+            // Not fatal: try the request uncompacted (the overflow retry below may still rescue it). Not again this
+            // turn, or every step would pay for another failed summary.
+            compactionFailed = true;
             emit({ type: 'compaction_failed', error: err instanceof Error ? err.message : String(err) });
           }
         }
@@ -580,7 +661,7 @@ export class Conversation {
       }
       cost = cost === null || stepCost === null ? null : cost + stepCost;
 
-      store.messages.append(this.id, message, {
+      const stored = store.messages.append(this.id, message, {
         model: model.ref,
         promptTokens: acc.usage?.promptTokens ?? null,
         completionTokens: acc.usage?.completionTokens ?? null,
@@ -596,7 +677,17 @@ export class Conversation {
       finishReason = reason;
 
       const calls = message.tool_calls ?? [];
-      if (reason === 'aborted' || calls.length === 0 || tools.length === 0) break;
+      if (reason === 'aborted' || tools.length === 0) break;
+      if (calls.length === 0) {
+        // Stopped while its own task list still has open steps (after doing some work this turn): remind it once.
+        const open = this.todos.filter((t) => t.status !== 'completed');
+        const canRemind = !reminder && reason === 'stop' && toolCalls > 0 && open.length > 0 && steps < maxSteps;
+        if (canRemind && tools.some((t) => t.name === 'todo_write')) {
+          reminder = { afterSeq: stored.seq, text: openTasksReminder(open) };
+          continue;
+        }
+        break;
+      }
 
       const runOne = (call: ToolCall): Promise<ToolOutcome> =>
         signal.aborted

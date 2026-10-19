@@ -24,7 +24,7 @@ export {
   type ProviderUpdate,
   type ResolvedModel,
 } from './provider-service.js';
-export { INSTRUCTION_FILES, buildSystemPrompt, makeTitle, readProjectInstructions } from './prompt.js';
+export { INSTRUCTION_FILES, buildSystemPrompt, makeTitle, readProjectInstructions, shellNotes } from './prompt.js';
 export {
   INTERRUPTED_RESULT,
   ToolCallTextFilter,
@@ -63,8 +63,11 @@ export {
   contextBudget,
   cutPoints,
   estimateTokens,
+  inferContextWindow,
   isContextOverflow,
+  isUsableSummary,
   messagesTokens,
+  modelBaseName,
   renderTranscript,
   type ContextBudget,
 } from './context.js';
@@ -86,7 +89,7 @@ export { McpManager, mcpToolName, type McpServerStatus } from './mcp.js';
 export { runHooks, type HookPayload, type HookRun } from './hooks.js';
 export { expandSkill, loadSkills, parseSkillFile, skillsPromptSection, useSkillTool, type Skill } from './skills.js';
 export { SUBAGENT_INSTRUCTIONS, SUBAGENT_MAX_STEPS, createAgentTool } from './subagent.js';
-export { createProjectFolder, projectNameError, type NewProjectOptions, type NewProjectResult } from './new-project.js';
+export { createProjectFolder, existingProjectMarkers, projectNameError, type NewProjectOptions, type NewProjectResult } from './new-project.js';
 export { SEARCH_PROVIDERS, WebService, type SearchProvider, type SearchResult, type WebSearchConfig, type WebSearchView } from './web.js';
 export { decodeEntities, htmlToMarkdown, type ReadablePage } from './html.js';
 export {

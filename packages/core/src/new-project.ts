@@ -30,6 +30,30 @@ export function projectNameError(name: string): string | null {
   return null;
 }
 
+/** Files and folders that show a folder is already a project (code, build files, version control). */
+const PROJECT_MARKERS = [
+  '.git', 'package.json', 'src', 'pyproject.toml', 'requirements.txt', 'Cargo.toml', 'go.mod', 'pom.xml', 'build.gradle',
+  'CMakeLists.txt', 'Makefile', 'composer.json', 'Gemfile', 'pubspec.yaml', 'default.project.json', 'README.md', 'AGENTS.md',
+];
+const PROJECT_FILE = /\.(sln|csproj|xcodeproj|rbxlx?|uproject|godot)$/i;
+
+/**
+ * What in `dir` suggests it is already a project — so "New project" there (which creates an empty subfolder)
+ * is probably a mistake and "Open folder" was meant. Returns up to five names; empty when nothing matches.
+ */
+export function existingProjectMarkers(dir: string): string[] {
+  let entries: string[];
+  try {
+    entries = readdirSync(resolve(dir));
+  } catch {
+    return [];
+  }
+  const lower = new Set(entries.map((e) => e.toLowerCase()));
+  const found = PROJECT_MARKERS.filter((m) => lower.has(m.toLowerCase()));
+  found.push(...entries.filter((e) => PROJECT_FILE.test(e)));
+  return [...new Set(found)].slice(0, 5);
+}
+
 function agentsTemplate(name: string): string {
   return [
     `# ${name}`,
