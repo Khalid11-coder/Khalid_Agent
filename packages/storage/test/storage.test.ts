@@ -1,6 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LocalSecretCodec, SCHEMA_VERSION, openStore, type Store } from '../src/index.js';
 
@@ -21,6 +24,31 @@ function seedProvider(s: Store) {
 }
 
 describe('schema', () => {
+  it('safely upgrades the same v5 database from two processes at once', async () => {
+    const file = join(tempDir(), 'concurrent.db');
+    store = openStore(file);
+    store.db.exec('DROP TABLE task_events; DROP TABLE task_actions; DROP TABLE tasks; PRAGMA user_version = 5');
+    store.close();
+    const moduleUrl = pathToFileURL(fileURLToPath(new URL('../dist/index.js', import.meta.url))).href;
+    const script = "import(process.argv[1]).then(({openStore})=>{const s=openStore(process.argv[2]); console.log(s.db.pragma('user_version',{simple:true})); s.close()}).catch(e=>{console.error(e);process.exitCode=1})";
+    const run = promisify(execFile);
+    const results = await Promise.all([run(process.execPath, ['-e', script, moduleUrl, file]), run(process.execPath, ['-e', script, moduleUrl, file])]);
+    expect(results.map((r) => Number(r.stdout.trim()))).toEqual([SCHEMA_VERSION, SCHEMA_VERSION]);
+    store = openStore(file);
+  });
+  it('upgrades an existing v5 database while preserving projects and sessions', () => {
+    const file = join(tempDir(), 'old.db');
+    store = openStore(file);
+    const project = store.projects.ensure(join(tempDir(), 'project'), 'demo');
+    const session = store.sessions.create({ projectId: project.id, title: 'existing chat' });
+    store.db.exec('DROP TABLE task_events; DROP TABLE task_actions; DROP TABLE tasks; PRAGMA user_version = 5');
+    store.close();
+    store = openStore(file);
+    expect(store.db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
+    expect(store.sessions.get(session.id)?.title).toBe('existing chat');
+    expect(store.projects.get(project.id)?.name).toBe('demo');
+    expect(store.tasks.list()).toEqual([]);
+  });
   it('migrates a fresh file and is idempotent on reopen', () => {
     const file = join(tempDir(), 'db.sqlite');
     store = openStore(file);

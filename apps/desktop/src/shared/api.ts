@@ -2,7 +2,7 @@
  * The contract between the Electron main process and the UI. Every call is `api.call('<ns>.<method>', ...args)`;
  * main implements exactly this map (see src/main/ipc.ts). Types only — safe to import from the renderer.
  */
-import type { Attachment, Memory, ProviderOptions, Session, SessionSummary, StoredMessage, Todo, ToolCall, Usage } from '@khalid-agent/shared';
+import type { Attachment, Memory, ProviderOptions, Session, SessionSummary, StoredMessage, Todo, ToolCall, Usage, Task, TaskDetail, TaskLimits } from '@khalid-agent/shared';
 
 export type PermissionMode = 'ask' | 'auto' | 'plan';
 export type RuleAction = 'allow' | 'ask' | 'deny';
@@ -118,6 +118,8 @@ export interface AppInfo {
 }
 
 export interface UiSettings {
+  taskLimits?: TaskLimits;
+  taskCriteria?: string[];
   language: Language;
   theme: Theme;
   mode: PermissionMode;
@@ -240,6 +242,7 @@ export interface ApiMethods {
   'app.setUi': (patch: Partial<UiSettings>) => UiSettings;
   'app.pickFolder': () => string | null;
   'app.openExternal': (url: string) => void;
+  'app.openPath': (path: string) => void;
   'app.reveal': (path: string) => void;
   /** File picker for attachments: images and text/code files, read in the main process. */
   'app.pickAttachments': () => { attachments: Attachment[]; errors: string[] };
@@ -273,9 +276,11 @@ export interface ApiMethods {
   'projects.markers': (dir: string) => string[];
   /** Creates <parent>/<name> and opens it as a project. */
   'projects.create': (parent: string, name: string, options: { git: boolean; instructions: boolean }) => ProjectView & { warnings: string[] };
+  'projects.inspectWorktree': (projectId: string) => { root: string; commit: string; hasChanges: boolean };
+  'projects.createWorktree': (projectId: string, parent: string, commit: string) => ProjectView;
 
-  'sessions.list': (projectId: string) => SessionSummary[];
-  'sessions.create': (projectId: string, model?: string | null) => SessionDetail;
+  'sessions.list': (projectId: string | null) => SessionSummary[];
+  'sessions.create': (projectId: string | null, model?: string | null) => SessionDetail;
   'sessions.get': (id: string) => SessionDetail;
   'sessions.rename': (id: string, title: string) => SessionDetail;
   'sessions.generateTitle': (id: string) => string | null;
@@ -290,7 +295,7 @@ export interface ApiMethods {
   /** Summarize older messages now. false when there was nothing to compact. */
   'sessions.compact': (id: string) => boolean;
 
-  'extensions.get': (projectId: string) => ExtensionsView;
+  'extensions.get': (projectId: string | null) => ExtensionsView;
   'extensions.addMcp': (scope: 'project' | 'global', name: string, config: McpServerInput, projectId?: string) => void;
   'extensions.removeMcp': (scope: 'project' | 'global', name: string, projectId?: string) => boolean;
   'extensions.trust': (projectId: string, fingerprints: string[]) => void;
@@ -300,15 +305,23 @@ export interface ApiMethods {
   'web.set': (input: WebSearchInput | null) => WebSearchView;
   'web.test': (query: string) => { count: number; first?: { title: string; url: string } };
 
-  'chat.send': (sessionId: string, text: string, options: { mode: PermissionMode; tools: boolean }, attachments?: Attachment[]) => void;
+  'chat.send': (sessionId: string, text: string, options: { mode: PermissionMode; tools: boolean; task?: { limits?: Partial<TaskLimits>; criteria?: string[] } }, attachments?: Attachment[]) => void;
   'chat.stop': (sessionId: string) => void;
   'chat.respond': (approvalId: string, answer: ApprovalAnswer) => void;
 
-  'permissions.get': (projectId: string, sessionId?: string) => RuleSets;
+  'tasks.list': (sessionId: string) => Task[];
+  'tasks.get': (id: string) => TaskDetail;
+  'tasks.update': (id: string, input: { limits?: Partial<TaskLimits>; criteria?: string[] }) => Task;
+  'tasks.resume': (id: string) => void;
+  'tasks.pause': (id: string) => void;
+  'tasks.cancel': (id: string) => Task;
+  'tasks.resolve': (id: string, actionId: string, outcome: 'applied' | 'not_applied', note: string) => Task;
+
+  'permissions.get': (projectId: string | null, sessionId?: string) => RuleSets;
   'permissions.add': (scope: 'project' | 'global', action: RuleAction, rule: string, projectId?: string) => string;
   'permissions.remove': (scope: 'project' | 'global', rule: string, projectId?: string) => boolean;
 
-  'memory.list': (projectId: string) => Memory[];
+  'memory.list': (projectId: string | null) => Memory[];
   'memory.add': (projectId: string | null, content: string) => Memory;
   'memory.update': (id: number, content: string) => Memory;
   'memory.remove': (id: number) => void;

@@ -138,6 +138,10 @@ describe('agent loop (native tools)', () => {
     expect(turn.finishReason).toBe('aborted');
     expect(convo.history().at(-1)!.message).toMatchObject({ role: 'tool', content: expect.stringContaining('Stopped by the user') });
 
+    const task = agent.tasks.list(convo.id)[0]!;
+    expect(task.status).toBe('needs_review');
+    const interrupted = agent.tasks.detail(task.id).actions.find((a) => a.status === 'unknown')!;
+    agent.tasks.resolve(task.id, interrupted.id, 'not_applied', 'The interrupted sleep command had no side effects.');
     const next = await convo.send('@tool list_dir {}', { tools });
     expect(next.finishReason).toBe('stop');
   }, 30_000);

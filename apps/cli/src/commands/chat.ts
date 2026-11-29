@@ -98,6 +98,7 @@ function footer(turn: TurnResult): string {
   if (turn.finishReason === 'aborted') text += c.yellow('  (stopped)');
   if (turn.finishReason === 'length') text += c.yellow('  (cut off: max tokens reached)');
   if (turn.finishReason === 'max_steps') text += c.yellow('  (stopped: step limit reached — say "continue" to go on)');
+  if (turn.finishReason === 'loop_detected') text += c.yellow('  (stopped: repetitive loop detected by LoopGuard)');
   return text;
 }
 
@@ -186,6 +187,39 @@ ${c.bold('Commands')}
 End a line with \\ to continue on the next line. Ctrl+C stops a reply or a running command.
 `;
 
+export async function promptToolApproval(
+  req: ApprovalRequest,
+  ask: (prompt: string) => Promise<string | null>,
+  diffShown?: Set<string>,
+): Promise<ApprovalDecision> {
+  if (req.diff) {
+    out(colorDiff(req.diff));
+    diffShown?.add(req.call.id);
+  }
+  const verb =
+    req.toolName === 'memory_save' ? 'remember'
+    : req.toolName === 'memory_forget' ? 'forget memory'
+    : req.risk === 'execute' ? 'run'
+    : req.risk === 'read' ? `use ${req.toolName} on`
+    : req.toolName === 'write_file' ? 'write'
+    : 'edit';
+  const canRemember = req.suggestedRules.length > 0;
+  const choices = canRemember ? '[y]es · [a]lways this session · [p]roject: always · [n]o · or type feedback' : '[y]es · [n]o · or type feedback';
+  if (req.rule) out(c.dim(`  (asking because of rule ${req.rule})`));
+  if (canRemember) out(c.dim(`  "always" adds: ${req.suggestedRules.join(', ')}`));
+  for (;;) {
+    const answer = await ask(`${c.yellow('?')} Allow ${verb} ${c.bold(req.summary)}? ${c.dim(choices)}\n  ${c.yellow('›')} `);
+    if (answer === null) return { allow: false };
+    const a = answer.trim();
+    const lower = a.toLowerCase();
+    if (lower === 'y' || lower === 'yes') return { allow: true };
+    if (canRemember && (lower === 'a' || lower === 'always')) return { allow: true, remember: 'session' };
+    if (canRemember && (lower === 'p' || lower === 'project')) return { allow: true, remember: 'project' };
+    if (lower === 'n' || lower === 'no') return { allow: false };
+    if (a) return { allow: false, feedback: a };
+  }
+}
+
 class ChatRepl {
   private readonly rl: Interface;
   /** Attachments for the next message (/attach, or --attach on the command line). */
@@ -264,34 +298,8 @@ class ChatRepl {
     this.rl.close();
   }
 
-  private approve = async (req: ApprovalRequest): Promise<ApprovalDecision> => {
-    if (req.diff) {
-      out(colorDiff(req.diff));
-      this.renderer?.diffShown.add(req.call.id);
-    }
-    const verb =
-      req.toolName === 'memory_save' ? 'remember'
-      : req.toolName === 'memory_forget' ? 'forget memory'
-      : req.risk === 'execute' ? 'run'
-      : req.risk === 'read' ? `use ${req.toolName} on`
-      : req.toolName === 'write_file' ? 'write'
-      : 'edit';
-    const canRemember = req.suggestedRules.length > 0;
-    const choices = canRemember ? '[y]es · [a]lways this session · [p]roject: always · [n]o · or type feedback' : '[y]es · [n]o · or type feedback';
-    if (req.rule) out(c.dim(`  (asking because of rule ${req.rule})`));
-    if (canRemember) out(c.dim(`  "always" adds: ${req.suggestedRules.join(', ')}`));
-    for (;;) {
-      const answer = await this.reader.read(`${c.yellow('?')} Allow ${verb} ${c.bold(req.summary)}? ${c.dim(choices)}\n  ${c.yellow('›')} `, req.signal, true);
-      if (answer === null) return { allow: false };
-      const a = answer.trim();
-      const lower = a.toLowerCase();
-      if (lower === 'y' || lower === 'yes') return { allow: true };
-      if (canRemember && (lower === 'a' || lower === 'always')) return { allow: true, remember: 'session' };
-      if (canRemember && (lower === 'p' || lower === 'project')) return { allow: true, remember: 'project' };
-      if (lower === 'n' || lower === 'no') return { allow: false };
-      if (a) return { allow: false, feedback: a };
-    }
-  };
+  private approve = (req: ApprovalRequest): Promise<ApprovalDecision> =>
+    promptToolApproval(req, (prompt) => this.reader.read(prompt, req.signal, true), this.renderer?.diffShown);
 
   /** Asks a yes/no question on the shared reader (default: no). */
   private async confirm(question: string): Promise<boolean> {
@@ -613,6 +621,16 @@ async function printOnce(convo: Conversation, prompt: string, mode: PermissionMo
     });
     if (lineOpen || !result.message.content) write('\n');
     if (result.finishReason === 'aborted') process.exitCode = 130;
+    else if (result.finishReason === 'loop_detected' || result.finishReason === 'max_steps') {
+      process.stderr.write(
+        `${c.yellow('!')} ${
+          result.finishReason === 'loop_detected'
+            ? `Stopped cleanly after detecting a repeated loop (${result.steps} steps).`
+            : `Stopped after reaching maxSteps (${result.steps} steps).`
+        }\n`,
+      );
+      process.exitCode = 1;
+    }
   } finally {
     process.off('SIGINT', onSigint);
     await convo.settle(5000);

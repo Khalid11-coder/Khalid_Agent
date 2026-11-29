@@ -3,6 +3,8 @@ export interface ProviderOptions {
   streamUsage?: boolean;
   /** Time allowed for the server to start responding, in ms. */
   timeoutMs?: number;
+  /** Maximum inactivity between response-body chunks, in ms. Defaults to timeoutMs. */
+  idleTimeoutMs?: number;
   maxRetries?: number;
   /**
    * How tools are offered to models: `native` (OpenAI `tools` field), `xml` (described in the prompt, for models

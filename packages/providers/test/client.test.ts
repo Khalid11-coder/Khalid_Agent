@@ -92,14 +92,16 @@ describe('OpenAICompatibleClient', () => {
     expect(mock!.requests.at(-1)!.body.stream_options).toEqual({ include_usage: true });
   });
 
-  it('accumulates reasoning and never sends it back to the provider', async () => {
+  it('keeps display reasoning local and replays native reasoning_content to its original provider', async () => {
     mock = await startMockServer();
     const client = new OpenAICompatibleClient({ baseUrl: mock!.url });
     const first = await client.complete({ model: 'mock-reasoner', messages: [{ role: 'user', content: 'hi' }] });
     expect(first.message.reasoning).toBe('Thinking it through.');
     await client.complete({ model: 'mock-reasoner', messages: [{ role: 'user', content: 'hi' }, first.message, { role: 'user', content: 'again' }] });
     const sent = mock!.requests.at(-1)!.body.messages[1];
-    expect(sent).toEqual({ role: 'assistant', content: 'Echo: hi' });
+    expect(sent).toEqual({ role: 'assistant', content: 'Echo: hi', reasoning_content: 'Thinking it through.' });
+    expect(sent).not.toHaveProperty('reasoning');
+    expect(sent).not.toHaveProperty('providerState');
   });
 
   it('assembles streamed tool calls', async () => {

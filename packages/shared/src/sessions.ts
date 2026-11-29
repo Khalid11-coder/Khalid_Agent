@@ -29,6 +29,7 @@ export interface Session {
 
 export interface SessionSummary extends Session {
   messageCount: number;
+  taskCount: number;
 }
 
 export interface StoredMessage {
@@ -59,7 +60,7 @@ export interface Memory {
   updatedAt: number;
 }
 
-export type TodoStatus = 'pending' | 'in_progress' | 'completed';
+export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'blocked';
 
 export interface Todo {
   content: string;

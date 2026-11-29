@@ -30,6 +30,7 @@ function ignored(matchers: Matcher[], abs: string, isDir: boolean): boolean {
 
 export interface WalkOptions {
   signal?: AbortSignal;
+  canReadPath?: (absPath: string, kind: 'file' | 'directory') => Promise<boolean>;
   /** Respect .gitignore files (default true). */
   gitignore?: boolean;
 }
@@ -45,7 +46,8 @@ export async function* walkFiles(root: string, options: WalkOptions = {}): Async
   while (stack.length) {
     options.signal?.throwIfAborted();
     const { dir, matchers: inherited } = stack.pop()!;
-    const own = useGitignore ? await loadGitignore(dir) : null;
+    if (options.canReadPath && !(await options.canReadPath(dir, 'directory'))) continue;
+    const own = useGitignore && (!options.canReadPath || await options.canReadPath(join(dir, '.gitignore'), 'file')) ? await loadGitignore(dir) : null;
     const matchers = own ? [...inherited, own] : inherited;
 
     let entries;
@@ -61,6 +63,7 @@ export async function* walkFiles(root: string, options: WalkOptions = {}): Async
       if (entry.isDirectory()) {
         if (!ALWAYS_SKIP.has(entry.name) && !ignored(matchers, abs, true)) subdirs.push(abs);
       } else if (entry.isFile() && !ignored(matchers, abs, false)) {
+        if (options.canReadPath && !(await options.canReadPath(abs, 'file'))) continue;
         yield abs;
       }
     }

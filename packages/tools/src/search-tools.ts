@@ -46,7 +46,7 @@ export const globTool = defineTool<{ pattern: string; path?: string }>({
     const match = pathMatcher(input.pattern);
     const found: { abs: string; mtime: number }[] = [];
     let scanned = 0;
-    for await (const abs of walkFiles(base, { signal: ctx.signal })) {
+    for await (const abs of walkFiles(base, { signal: ctx.signal, canReadPath: ctx.canReadPath })) {
       if (++scanned > MAX_SCAN_FILES) break;
       if (match(toPosix(relative(base, abs)))) found.push({ abs, mtime: (await stat(abs)).mtimeMs });
     }
@@ -101,7 +101,7 @@ export const grepTool = defineTool<GrepInput>({
     const context = Math.min(Math.max(0, input.context ?? 0), 10);
     const fileFilter = input.glob ? pathMatcher(input.glob) : null;
 
-    const files: AsyncIterable<string> = dir ? walkFiles(target, { signal: ctx.signal }) : (async function* () { yield target; })();
+    const files: AsyncIterable<string> = dir ? walkFiles(target, { signal: ctx.signal, canReadPath: ctx.canReadPath }) : (async function* () { yield target; })();
     const out: string[] = [];
     let chars = 0;
     let matchCount = 0;
@@ -110,6 +110,7 @@ export const grepTool = defineTool<GrepInput>({
     let scanned = 0;
 
     for await (const abs of files) {
+      if (ctx.canReadPath && !(await ctx.canReadPath(abs, 'file'))) continue;
       if (++scanned > MAX_SCAN_FILES) break;
       if (fileFilter && dir && !fileFilter(toPosix(relative(target, abs)))) continue;
       let buf: Buffer;

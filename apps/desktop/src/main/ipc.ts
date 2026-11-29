@@ -1,9 +1,11 @@
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
 import {
   cleanMemory,
   readAttachment,
   createProjectFolder,
+  inspectWorktree,
+  createWorktree,
   existingProjectMarkers,
   loadSkills,
   formatModelRef,
@@ -104,7 +106,7 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
       todos: convo.todos,
       modelRef,
       toolMode,
-      running: chat.isRunning(convo.id),
+      running: chat.isRunning(convo.id) || agent.tasks.list(convo.id).some((task) => task.owner !== null),
       cwd: convo.cwd,
       compactions: convo.compactions().map((c) => ({ uptoSeq: c.uptoSeq, summary: c.summary, tokensBefore: c.tokensBefore, createdAt: c.createdAt })),
     };
@@ -113,6 +115,16 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
   const ui = (): UiSettings => ({ ...DEFAULT_UI, ...store.settings.get<Partial<UiSettings>>(UI_KEY) });
 
   const handlers: Handlers = {
+    'tasks.list': (sessionId) => agent.tasks.list(sessionId).map((task) => ({ ...task, request: { ...task.request, attachments: [] } })),
+    'tasks.get': (id) => {
+      const detail = agent.tasks.detail(id);
+      return { ...detail, task: { ...detail.task, request: { ...detail.task.request, attachments: [] } } };
+    },
+    'tasks.update': (id, input) => agent.tasks.update(id, input),
+    'tasks.resume': (id) => chat.resumeTask(id),
+    'tasks.pause': (id) => agent.tasks.pause(id),
+    'tasks.cancel': (id) => agent.tasks.cancel(id),
+    'tasks.resolve': (id, actionId, outcome, note) => agent.tasks.resolve(id, actionId, outcome, note),
     'app.info': () => ({ version: APP_VERSION, dataDir: agent.dataDir, platform: process.platform, shell: detectShell().label }),
     'app.ui': ui,
     'app.setUi': (patch) => {
@@ -128,6 +140,15 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
     },
     'app.openExternal': (url) => {
       if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    },
+    'app.openPath': async (target) => {
+      if (!existsSync(target)) throw new Error('Folder not found');
+      if (statSync(target).isDirectory()) {
+        const err = await shell.openPath(target);
+        if (err) throw new Error(err);
+      } else {
+        shell.showItemInFolder(target);
+      }
     },
     'app.reveal': (path) => shell.showItemInFolder(path),
     'app.pickAttachments': async () => {
@@ -187,9 +208,21 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
       store.settings.set(LAST_PARENT_KEY, parent);
       return { ...projectView(agent.project(result.path)), warnings: result.warnings };
     },
+    'projects.inspectWorktree': async (id) => {
+      const project = store.projects.get(id);
+      if (!project) throw new Error('Project not found');
+      return inspectWorktree(project.path);
+    },
+    'projects.createWorktree': async (id, parent, commit) => {
+      const project = store.projects.get(id);
+      if (!project) throw new Error('Project not found');
+      const result = await createWorktree(project.path, parent, commit);
+      return projectView(agent.project(result.path));
+    },
 
     'sessions.list': (projectId) => store.sessions.list({ projectId, limit: 200 }),
     'sessions.create': (projectId, model) => {
+      if (projectId === null) return detail(chat.adopt(agent.startConversation({ cwd: null, model: model ?? null })));
       const project = store.projects.get(projectId);
       if (!project) throw new Error('Project not found');
       store.projects.touch(project.id);
@@ -208,6 +241,8 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
       return detail(convo);
     },
     'sessions.remove': (id) => {
+      agent.tasks.recoverInterrupted();
+      if (agent.tasks.list(id).some((task) => task.owner !== null || task.status === 'needs_review')) throw new Error('Pause the task and review uncertain actions before deleting this chat');
       chat.forget(id);
       store.sessions.delete(id);
     },
@@ -230,8 +265,8 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
     },
 
     'extensions.get': async (projectId) => {
-      const project = store.projects.get(projectId);
-      if (!project) throw new Error('Project not found');
+      const project = projectId ? store.projects.get(projectId) : null;
+      if (projectId && !project) throw new Error('Project not found');
       const servers = agent.extensions.mcpServers(project);
       const status = await agent.mcp.status(servers);
       return {
@@ -244,11 +279,11 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
           error: status[i]!.error,
           target: 'command' in s.config ? [s.config.command, ...(s.config.args ?? [])].join(' ') : s.config.url,
         })),
-        skills: loadSkills(agent.dataDir, project.path).map((s) => ({ name: s.name, description: s.description, scope: s.scope, path: s.path })),
+        skills: loadSkills(agent.dataDir, project?.path ?? agent.generalWorkspace()).map((s) => ({ name: s.name, description: s.description, scope: s.scope, path: s.path })),
         hooks: agent.extensions
           .hooks(project)
           .map((h) => ({ event: h.event, matcher: h.hook.matcher ?? '*', command: h.hook.command, scope: h.scope, trusted: h.trusted })),
-        shared: agent.extensions.sharedItems(project),
+        shared: project ? agent.extensions.sharedItems(project) : [],
       };
     },
     'extensions.addMcp': (scope, name, config, projectId) => agent.extensions.addMcpServer(scope, name, config, projectId),
@@ -267,13 +302,13 @@ export function registerIpc(agent: KhalidAgent, getWindow: () => BrowserWindow |
     'chat.respond': (approvalId, answer) => chat.respond(approvalId, answer),
 
     'permissions.get': (projectId, sessionId) => {
-      const project = store.projects.get(projectId);
-      if (!project) throw new Error('Project not found');
-      const file = readProjectRulesFile(project.path);
+      const project = projectId ? store.projects.get(projectId) : null;
+      if (projectId && !project) throw new Error('Project not found');
+      const file = project ? readProjectRulesFile(project.path) : { rules: undefined, error: undefined };
       const session = sessionId ? chat.cached(sessionId)?.sessionRules : undefined;
       return {
         session: session ? allRules(session) : null,
-        project: allRules(permissions.project(projectId)),
+        project: allRules(projectId ? permissions.project(projectId) : undefined),
         file: allRules(file.rules),
         fileError: file.error,
         global: allRules(permissions.global()),

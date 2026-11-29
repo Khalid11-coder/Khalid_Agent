@@ -1,10 +1,10 @@
 import { Ban, Bot, Brain, CheckCircle2, ChevronDown, FilePen, FileSearch, FileText, FolderTree, ListTodo, Plug, ShieldAlert, Sparkles, Terminal, XCircle } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { Todo, ToolCall } from '@khalid-agent/shared';
 import type { ApprovalPrompt, ToolResultView } from '../../../shared/api';
 import { useT } from '../i18n';
-import { answerApproval, type SubagentStep } from '../store';
-import { Markdown } from './Markdown';
+import { answerApproval, useApp, type SubagentStep } from '../store';
+import { Markdown, bidiDir } from './Markdown';
 import { DiffView } from './DiffView';
 import { Badge, Button, Input, Spinner, cx } from './ui';
 
@@ -33,7 +33,10 @@ function summaryOf(call: ToolCall): string {
     const args = JSON.parse(call.function.arguments) as Record<string, unknown>;
     const v = args.command ?? args.path ?? args.pattern ?? args.content ?? args.id ?? args.description ?? args.task ?? args.name;
     if (typeof v === 'string') return v;
-    if (call.function.name === 'todo_write' && Array.isArray(args.todos)) return `${args.todos.length}`;
+    if (call.function.name === 'todo_write' && Array.isArray(args.todos)) {
+      const active = (args.todos as { status?: string; content?: string }[]).find((item) => item?.status === 'in_progress');
+      return typeof active?.content === 'string' ? active.content : '';
+    }
     if (call.function.name.startsWith('mcp__')) return JSON.stringify(args);
   } catch {
     // partial or invalid JSON
@@ -45,8 +48,8 @@ export function TodoList({ todos }: { todos: Todo[] }) {
   return (
     <ul className="space-y-1">
       {todos.map((t, i) => (
-        <li key={i} className={cx('flex items-start gap-2 text-[13px]', t.status === 'completed' && 'text-muted line-through')} dir="auto">
-          <span className={cx('mt-1 size-2.5 shrink-0 rounded-full border', t.status === 'completed' ? 'border-ok bg-ok' : t.status === 'in_progress' ? 'border-accent bg-accent/40' : 'border-muted')} />
+        <li key={i} className={cx('flex items-start gap-2 text-[13px]', t.status === 'completed' && 'text-muted line-through', t.status === 'blocked' && 'text-warn')} dir={bidiDir(t.content)}>
+          <span className={cx('mt-1 size-2.5 shrink-0 rounded-full border', t.status === 'completed' ? 'border-ok bg-ok' : t.status === 'blocked' ? 'border-warn bg-warn/40' : t.status === 'in_progress' ? 'border-accent bg-accent/40' : 'border-muted')} />
           <span className={t.status === 'in_progress' ? 'font-medium' : ''}>{t.content}</span>
         </li>
       ))}
@@ -56,6 +59,7 @@ export function TodoList({ todos }: { todos: Todo[] }) {
 
 function Approval({ prompt }: { prompt: ApprovalPrompt }) {
   const t = useT();
+  const hasProject = useApp((s) => Boolean(s.detail?.session.projectId));
   const [feedback, setFeedback] = useState('');
   const canRemember = prompt.suggestedRules.length > 0;
   return (
@@ -65,13 +69,13 @@ function Approval({ prompt }: { prompt: ApprovalPrompt }) {
         {t('approvalTitle')}
         {prompt.rule && (
           <span className="font-normal text-muted">
-            · {t('approvalBecauseRule')} <code className="ltr-block font-mono">{prompt.rule}</code>
+            · {t('approvalBecauseRule')} <code className="ltr-block font-mono" dir="ltr">{prompt.rule}</code>
           </span>
         )}
       </div>
       {prompt.diff && <DiffView diff={prompt.diff} max={120} />}
       {prompt.risk === 'execute' && !prompt.diff && (
-        <pre className="ltr-block overflow-x-auto rounded-lg border border-line bg-[#0b0e14] px-3 py-2 font-mono text-[12.5px] text-[#e6e8ee]">$ {prompt.summary}</pre>
+        <pre className="ltr-block overflow-x-auto rounded-lg border border-line bg-[#0b0e14] px-3 py-2 font-mono text-[12.5px] text-[#e6e8ee]" dir="ltr">$ {prompt.summary}</pre>
       )}
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="primary" size="sm" onClick={() => void answerApproval(prompt, { allow: true })}>
@@ -82,9 +86,9 @@ function Approval({ prompt }: { prompt: ApprovalPrompt }) {
             <Button size="sm" onClick={() => void answerApproval(prompt, { allow: true, remember: 'session' })}>
               {t('allowSession')}
             </Button>
-            <Button size="sm" onClick={() => void answerApproval(prompt, { allow: true, remember: 'project' })}>
+            {hasProject && <Button size="sm" onClick={() => void answerApproval(prompt, { allow: true, remember: 'project' })}>
               {t('allowProject')}
-            </Button>
+            </Button>}
           </>
         )}
         <Button size="sm" variant="ghost" className="text-bad" onClick={() => void answerApproval(prompt, { allow: false, feedback })}>
@@ -101,7 +105,7 @@ function Approval({ prompt }: { prompt: ApprovalPrompt }) {
       </form>
       {canRemember && (
         <div className="text-[12px] text-muted">
-          {t('approvalRemember')}: <code className="ltr-block font-mono">{prompt.suggestedRules.join(', ')}</code>
+          {t('approvalRemember')}: <code className="ltr-block font-mono" dir="ltr">{prompt.suggestedRules.join(', ')}</code>
         </div>
       )}
     </div>
@@ -114,7 +118,7 @@ function ResultBody({ toolName, result }: { toolName: string; result: ToolResult
   if (toolName === 'todo_write' && Array.isArray(meta.todos)) return <TodoList todos={meta.todos as Todo[]} />;
   if (toolName === 'agent' && !result.isError) return <Markdown text={result.output} />;
   return (
-    <pre className="ltr-block max-h-80 overflow-auto rounded-lg border border-line bg-[#0b0e14] px-3 py-2 font-mono text-[12px] leading-[1.55] whitespace-pre-wrap text-[#c7cbd6]">
+    <pre className="ltr-block max-h-80 overflow-auto rounded-lg border border-line bg-[#0b0e14] px-3 py-2 font-mono text-[12px] leading-[1.55] whitespace-pre-wrap text-[#c7cbd6]" dir="ltr">
       {result.output}
     </pre>
   );
@@ -152,8 +156,21 @@ export function ToolCard({
   const name = call.function.name;
   const meta = result?.meta ?? {};
   const failed = Boolean(result?.isError);
-  // Edits and todos are worth seeing without a click; command output and reads are folded.
-  const [open, setOpen] = useState(name === 'edit_file' || name === 'write_file' || name === 'todo_write' || name === 'agent');
+  const todos = name === 'todo_write' && Array.isArray(meta.todos) ? (meta.todos as Todo[]) : null;
+  const completedTodos = todos ? todos.filter((x) => x.status === 'completed').length : 0;
+  const allTodosCompleted = Boolean(todos && todos.length > 0 && completedTodos === todos.length);
+  const shouldCollapseTodo = name === 'todo_write' && (!running || allTodosCompleted);
+
+  // Edits, subagents, and live incomplete todos start open; completed or post-run todo_write cards auto-collapse.
+  const [open, setOpen] = useState(
+    name === 'edit_file' || name === 'write_file' || name === 'agent' || (name === 'todo_write' && !shouldCollapseTodo),
+  );
+
+  useEffect(() => {
+    if (shouldCollapseTodo) setOpen(false);
+  }, [shouldCollapseTodo]);
+
+  const summary = summaryOf(call);
 
   let status: ReactNode;
   if (approval) status = <Badge tone="warn">{t('approvalTitle')}</Badge>;
@@ -169,14 +186,20 @@ export function ToolCard({
     else if (typeof meta.lines === 'number') stats = <span className="text-[12px] text-muted">{meta.lines} {t('linesShort')}</span>;
     else if (typeof meta.exitCode === 'number') stats = <span className="text-[12px] text-muted">{t('exitCode')} {meta.exitCode}</span>;
     else if (typeof meta.steps === 'number') stats = <span className="text-[12px] text-muted">{String(meta.toolCalls ?? 0)} {t('toolCallsN')}</span>;
+    else if (todos) stats = <span className={cx('text-[12px] font-medium', allTodosCompleted ? 'text-ok' : 'text-muted')} dir="ltr">{completedTodos}/{todos.length}</span>;
   }
 
   return (
     <div className={cx('overflow-hidden rounded-xl border bg-panel', approval ? 'border-warn/50' : failed ? 'border-bad/30' : 'border-line')}>
       <button type="button" onClick={() => result && setOpen(!open)} className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-start">
         <span className="text-muted">{iconFor(name)}</span>
-        <span className="font-mono text-[12.5px] font-medium">{displayName(name)}</span>
-        <span className="ltr-block min-w-0 flex-1 truncate font-mono text-[12.5px] text-muted" dir="ltr">{summaryOf(call)}</span>
+        <span className="font-mono text-[12.5px] font-medium" dir="ltr">{displayName(name)}</span>
+        <span
+          className={cx('min-w-0 flex-1 truncate text-[12.5px] text-muted', name !== 'todo_write' && 'ltr-block font-mono')}
+          dir={name === 'todo_write' ? bidiDir(summary) : 'ltr'}
+        >
+          {summary}
+        </span>
         {stats}
         {status}
         {result && <ChevronDown size={14} className={cx('text-muted transition', open && 'rotate-180')} />}

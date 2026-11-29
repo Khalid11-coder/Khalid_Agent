@@ -335,6 +335,12 @@ function Models() {
   const [manualId, setManualId] = useState('');
 
   useEffect(() => {
+    if (!providers.some((p) => p.name === manualProvider)) {
+      setManualProvider(providers[0]?.name ?? '');
+    }
+  }, [providers, manualProvider]);
+
+  useEffect(() => {
     void api.call('models.titleModel').then(setTitleModel);
   }, []);
 
@@ -477,14 +483,13 @@ function Permissions() {
   const [action, setAction] = useState<RuleAction>('allow');
   const [rule, setRule] = useState('');
 
-  const load = async () => projectId && setSets(await api.call('permissions.get', projectId, sessionId ?? undefined));
+  const load = async () => setSets(await api.call('permissions.get', projectId, sessionId ?? undefined));
   useEffect(() => {
     void attempt(load);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, sessionId]);
 
-  if (!projectId) return <p className="text-muted">{t('openProjectFirst')}</p>;
-  const remove = (s: 'project' | 'global') => (r: string) => void attempt(async () => (await api.call('permissions.remove', s, r, projectId), await load()));
+  const remove = (s: 'project' | 'global') => (r: string) => void attempt(async () => (await api.call('permissions.remove', s, r, projectId ?? undefined), await load()));
 
   return (
     <div className="space-y-5">
@@ -496,11 +501,11 @@ function Permissions() {
         className="flex gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          if (rule.trim()) void attempt(async () => (await api.call('permissions.add', scope, action, rule.trim(), projectId), setRule(''), await load()));
+          if (rule.trim()) void attempt(async () => (await api.call('permissions.add', projectId ? scope : 'global', action, rule.trim(), projectId ?? undefined), setRule(''), await load()));
         }}
       >
-        <Select value={scope} onChange={(e) => setScope(e.target.value as 'project' | 'global')}>
-          <option value="project">{t('scopeProject')}</option>
+        <Select value={projectId ? scope : 'global'} onChange={(e) => setScope(e.target.value as 'project' | 'global')}>
+          {projectId && <option value="project">{t('scopeProject')}</option>}
           <option value="global">{t('scopeGlobal')}</option>
         </Select>
         <Select value={action} onChange={(e) => setAction(e.target.value as RuleAction)} dir="ltr">
@@ -520,13 +525,13 @@ function Permissions() {
               <RuleList rules={sets.session} />
             </Section>
           )}
-          <Section title={t('scopeProject')}>
+          {projectId && <Section title={t('scopeProject')}>
             <RuleList rules={sets.project} onRemove={remove('project')} />
-          </Section>
-          <Section title={t('scopeFile')} note={t('readOnly')}>
+          </Section>}
+          {projectId && <Section title={t('scopeFile')} note={t('readOnly')}>
             {sets.fileError && <p className="mb-2 text-[12.5px] text-bad">{sets.fileError}</p>}
             <RuleList rules={sets.file} />
-          </Section>
+          </Section>}
           <Section title={t('scopeGlobal')}>
             <RuleList rules={sets.global} onRemove={remove('global')} />
           </Section>
@@ -557,13 +562,11 @@ function MemoryTab() {
   const [global, setGlobal] = useState(false);
   const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
 
-  const load = async () => projectId && setItems(await api.call('memory.list', projectId));
+  const load = async () => setItems(await api.call('memory.list', projectId));
   useEffect(() => {
     void attempt(load);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
-
-  if (!projectId) return <p className="text-muted">{t('openProjectFirst')}</p>;
 
   return (
     <div className="space-y-4">
@@ -572,11 +575,11 @@ function MemoryTab() {
         className="flex gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          if (text.trim()) void attempt(async () => (await api.call('memory.add', global ? null : projectId, text), setText(''), await load()));
+          if (text.trim()) void attempt(async () => (await api.call('memory.add', global || !projectId ? null : projectId, text), setText(''), await load()));
         }}
       >
-        <Select value={global ? 'g' : 'p'} onChange={(e) => setGlobal(e.target.value === 'g')}>
-          <option value="p">{t('memoryProject')}</option>
+        <Select value={global || !projectId ? 'g' : 'p'} onChange={(e) => setGlobal(e.target.value === 'g')}>
+          {projectId && <option value="p">{t('memoryProject')}</option>}
           <option value="g">{t('memoryGlobal')}</option>
         </Select>
         <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('memoryPlaceholder')} dir="auto" className="flex-1" />
@@ -724,7 +727,6 @@ function Extensions() {
   const [scope, setScope] = useState<'project' | 'global'>('project');
 
   const load = async () => {
-    if (!projectId) return;
     setLoading(true);
     try {
       setView(await api.call('extensions.get', projectId));
@@ -737,13 +739,11 @@ function Extensions() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
-  if (!projectId) return <p className="text-muted">{t('openProjectFirst')}</p>;
-
   const add = async () => {
     // "npx -y pkg ." → command + args (quoted parts kept together).
     const parts = target.match(/"[^"]*"|'[^']*'|\S+/g)?.map((p) => p.replace(/^["']|["']$/g, '')) ?? [];
     const config = kind === 'url' ? { url: target.trim() } : { command: parts[0] ?? '', args: parts.slice(1) };
-    await api.call('extensions.addMcp', scope, name.trim(), config, projectId);
+    await api.call('extensions.addMcp', projectId ? scope : 'global', name.trim(), config, projectId ?? undefined);
     setName('');
     setTarget('');
     await load();
@@ -772,7 +772,7 @@ function Extensions() {
                   <IconButton
                     label={t('remove')}
                     className="size-7"
-                    onClick={() => void attempt(async () => (await api.call('extensions.removeMcp', s.scope as 'project' | 'global', s.name, projectId), await load()))}
+                    onClick={() => void attempt(async () => (await api.call('extensions.removeMcp', s.scope as 'project' | 'global', s.name, projectId ?? undefined), await load()))}
                   >
                     <Trash2 size={13} />
                   </IconButton>
@@ -802,8 +802,8 @@ function Extensions() {
             dir="ltr"
             className="min-w-64 flex-1 font-mono"
           />
-          <Select value={scope} onChange={(e) => setScope(e.target.value as 'project' | 'global')}>
-            <option value="project">{t('scopeProject')}</option>
+          <Select value={projectId ? scope : 'global'} onChange={(e) => setScope(e.target.value as 'project' | 'global')}>
+            {projectId && <option value="project">{t('scopeProject')}</option>}
             <option value="global">{t('scopeGlobal')}</option>
           </Select>
           <Button variant="primary" type="submit" disabled={!name.trim() || !target.trim()}>
@@ -822,7 +822,7 @@ function Extensions() {
                 {i.kind === 'mcp' && <span className="font-mono font-semibold">{i.label}</span>}
                 <code className="ltr-block min-w-0 flex-1 truncate font-mono text-muted">{i.detail}</code>
                 {!i.trusted && (
-                  <Button size="sm" onClick={() => void attempt(async () => (await api.call('extensions.trust', projectId, [i.fingerprint]), await load()))}>
+                  <Button size="sm" disabled={!projectId} onClick={() => void attempt(async () => { if (projectId) { await api.call('extensions.trust', projectId, [i.fingerprint]); await load(); } })}>
                     <Shield size={12} />
                     {t('trust')}
                   </Button>

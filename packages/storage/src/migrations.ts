@@ -139,6 +139,60 @@ const MIGRATIONS: readonly string[] = [
   CREATE INDEX idx_compactions_session ON compactions(session_id, upto_seq);
   ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat';
   `,
+  // v6 — durable tasks, execution ownership, action journal and state transitions
+  `
+  CREATE TABLE tasks (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    goal TEXT NOT NULL,
+    criteria_json TEXT NOT NULL,
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL,
+    request_json TEXT NOT NULL,
+    limits_json TEXT NOT NULL,
+    model_calls INTEGER NOT NULL DEFAULT 0,
+    cost REAL NOT NULL DEFAULT 0,
+    cost_known INTEGER NOT NULL DEFAULT 1,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    first_message_seq INTEGER,
+    pause_requested INTEGER NOT NULL DEFAULT 0,
+    result TEXT,
+    error TEXT,
+    owner TEXT,
+    owner_pid INTEGER,
+    heartbeat_at INTEGER,
+    started_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_tasks_session ON tasks(session_id, created_at DESC);
+  CREATE UNIQUE INDEX idx_tasks_active_session ON tasks(session_id) WHERE owner IS NOT NULL;
+  CREATE TABLE task_actions (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    call_id TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    input_json TEXT NOT NULL,
+    risk TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    result_json TEXT,
+    resolution TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(task_id, session_id, call_id)
+  );
+  CREATE TABLE task_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_task_events_task ON task_events(task_id, id);
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -150,8 +204,13 @@ export function migrate(db: Db): void {
   }
   for (let version = current; version < SCHEMA_VERSION; version++) {
     db.transaction(() => {
+      // Another desktop/CLI process may have migrated while this connection waited for the write lock.
+      const actual = db.pragma('user_version', { simple: true }) as number;
+      if (actual > SCHEMA_VERSION) throw new Error(`Database schema v${actual} is newer than this build (v${SCHEMA_VERSION}). Update Khalid_Agent.`);
+      if (actual > version) return;
+      if (actual !== version) throw new Error(`Unexpected database schema v${actual}; expected v${version}.`);
       db.exec(MIGRATIONS[version]!);
       db.pragma(`user_version = ${version + 1}`);
-    })();
+    }).immediate();
   }
 }

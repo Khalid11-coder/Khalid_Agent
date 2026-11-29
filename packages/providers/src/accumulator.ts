@@ -1,4 +1,5 @@
-import type { AssistantMessage, FinishReason, StreamEvent, ToolCall, Usage } from '@khalid-agent/shared';
+import type { AssistantMessage, FinishReason, ProviderState, StreamEvent, ToolCall, Usage } from '@khalid-agent/shared';
+import { mergeContinuation } from './continuation.js';
 
 /** Folds a stream of events into the final assistant message. */
 export class MessageAccumulator {
@@ -7,9 +8,19 @@ export class MessageAccumulator {
   usage: Usage | undefined;
   finishReason: FinishReason | undefined;
   private readonly toolCalls = new Map<number, { id?: string; name: string; args: string }>();
+  private providerState: ProviderState | undefined;
+  private readonly toolState = new Map<number, ProviderState>();
 
   push(event: StreamEvent): void {
     switch (event.type) {
+      case 'provider_state': {
+        if (!event.scope) break;
+        if (event.message) this.providerState = { scope: event.scope, fields: mergeContinuation(this.providerState?.fields ?? {}, event.message) };
+        for (const call of event.toolCalls ?? []) {
+          this.toolState.set(call.index, { scope: event.scope, fields: mergeContinuation(this.toolState.get(call.index)?.fields ?? {}, call.fields) });
+        }
+        break;
+      }
       case 'text':
         this.text += event.delta;
         break;
@@ -41,10 +52,13 @@ export class MessageAccumulator {
   toMessage(): AssistantMessage {
     const toolCalls: ToolCall[] = [...this.toolCalls.entries()]
       .sort(([a], [b]) => a - b)
-      .map(([index, c]) => ({ id: c.id ?? `call_${index}`, type: 'function', function: { name: c.name, arguments: c.args || '{}' } }));
+      .map(([index, c]) => ({ id: c.id ?? `call_${index}`, type: 'function', function: { name: c.name, arguments: c.args || '{}' },
+        ...(this.toolState.has(index) ? { providerState: this.toolState.get(index)! } : {}),
+      }));
     const message: AssistantMessage = { role: 'assistant', content: this.text || (toolCalls.length ? null : '') };
     if (toolCalls.length) message.tool_calls = toolCalls;
     if (this.reasoning) message.reasoning = this.reasoning;
+    if (this.providerState) message.providerState = this.providerState;
     return message;
   }
 }

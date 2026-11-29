@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import type { SessionSummary } from '@khalid-agent/shared';
 import type { SearchHitView } from '../../../shared/api';
 import { useT } from '../i18n';
-import { api, attempt, deleteSession, newChat, openFolder, openSession, renameSession, selectProject, setUi, useApp } from '../store';
+import { api, attempt, deleteSession, GENERAL_SESSIONS, newChat, openFolder, openSession, refreshProjects, renameSession, selectGeneral, selectProject, setUi, useApp } from '../store';
 import { IconButton, cx, timeAgo } from './ui';
 import logo from '../assets/logo.png';
 
@@ -133,6 +133,8 @@ export function Sidebar() {
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHitView[] | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [worktree, setWorktree] = useState<{ projectId: string; root: string; commit: string; hasChanges: boolean; parent: string | null } | null>(null);
+  const [creatingWorktree, setCreatingWorktree] = useState(false);
 
   useEffect(() => {
     if (!query.trim()) {
@@ -171,6 +173,25 @@ export function Sidebar() {
             {t('openFolder')}
           </button>
         </div>
+        {worktree && <div className="space-y-2 rounded border border-line p-2 text-[12px]">
+          <p>{lang === 'ar' ? 'مساحة عمل منفصلة من آخر نسخة محفوظة في Git' : 'Separate worktree from the committed Git version'}</p>
+          <p dir="ltr" className="break-all text-muted">{worktree.root}<br />{worktree.commit.slice(0, 12)}</p>
+          <p className="text-warn">{lang === 'ar' ? 'التعديلات غير المسجلة والملفات الجديدة لا تُنسخ. المساحة تشارك بيانات Git مع الأصل ولا تعزل الأوامر عن الجهاز.' : 'Uncommitted and untracked files are not copied. The worktree shares Git metadata with the source and does not sandbox commands.'}</p>
+          {worktree.hasChanges && <p className="text-warn">{lang === 'ar' ? 'المشروع الأصلي يحتوي تغييرات غير مسجلة.' : 'The source project has uncommitted changes.'}</p>}
+          <button type="button" className="text-accent" onClick={() => void attempt(async () => {
+            const parent = await api.call('app.pickFolder');
+            if (parent) setWorktree({ ...worktree, parent });
+          })}>{lang === 'ar' ? 'اختيار مكان المساحة' : 'Choose location'}</button>
+          {worktree.parent && <p dir="auto" className="break-all">{worktree.parent}</p>}
+          <div className="flex gap-3"><button type="button" disabled={!worktree.parent || creatingWorktree} className="text-accent disabled:opacity-40" onClick={() => void attempt(async () => {
+            if (!worktree.parent) return;
+            setCreatingWorktree(true);
+            try {
+              const project = await api.call('projects.createWorktree', worktree.projectId, worktree.parent, worktree.commit);
+              await refreshProjects(); await selectProject(project.id); setWorktree(null);
+            } finally { setCreatingWorktree(false); }
+          })}>{lang === 'ar' ? 'إنشاء وفتح' : 'Create and open'}</button><button type="button" disabled={creatingWorktree} onClick={() => setWorktree(null)}>{lang === 'ar' ? 'إلغاء' : 'Cancel'}</button></div>
+        </div>}
         <div className="relative">
           <Search size={14} className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-muted" />
           <input
@@ -186,9 +207,20 @@ export function Sidebar() {
       <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {hits ? (
           <SearchResults hits={hits} onPick={() => setQuery('')} />
-        ) : (
-          projects.map((p) => {
-            const list = (sessions[p.id] ?? []).filter((s) => s.messageCount > 0 || s.id === activeSessionId);
+        ) : (<>
+          <div className="mb-1">
+            <div className={cx('group flex items-center gap-1 rounded-lg pe-1', activeProjectId === null && 'bg-panel2/60')}>
+              <button type="button" className="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 text-start" onClick={() => void attempt(selectGeneral)}>
+                <MessageSquarePlus size={14} className="shrink-0 text-muted" />
+                <span className="truncate text-[13px] font-medium">{lang === 'ar' ? 'بدون مشروع' : 'No project'}</span>
+              </button>
+              <IconButton label={t('newChat')} className="size-7" onClick={() => void attempt(() => newChat(null))}><MessageSquarePlus size={14} /></IconButton>
+            </div>
+            {activeProjectId === null && <div className="mt-0.5 space-y-0.5 ps-5">{(sessions[GENERAL_SESSIONS] ?? []).filter((s) => s.messageCount > 0 || s.taskCount > 0 || s.id === activeSessionId).map((s) =>
+              <ChatItem key={s.id} session={s} active={s.id === activeSessionId} running={Boolean(running[s.id])} lang={lang} />)}</div>}
+          </div>
+          {projects.map((p) => {
+            const list = (sessions[p.id] ?? []).filter((s) => s.messageCount > 0 || s.taskCount > 0 || s.id === activeSessionId);
             const isOpen = !collapsed[p.id] && p.id === activeProjectId;
             return (
               <div key={p.id} className="mb-1">
@@ -199,7 +231,7 @@ export function Sidebar() {
                       if (p.id === activeProjectId) setCollapsed((c) => ({ ...c, [p.id]: !c[p.id] }));
                       else {
                         setCollapsed((c) => ({ ...c, [p.id]: false }));
-                        void selectProject(p.id);
+                        void attempt(() => selectProject(p.id));
                       }
                     }}
                     title={p.path}
@@ -209,9 +241,13 @@ export function Sidebar() {
                     {p.exists ? <FolderOpen size={14} className="shrink-0 text-muted" /> : <TriangleAlert size={14} className="shrink-0 text-warn" />}
                     <span className="truncate text-[13px] font-medium">{p.name}</span>
                   </button>
-                  <IconButton label={t('newChat')} className="size-7 opacity-0 group-hover:opacity-100" onClick={() => void newChat(p.id)} disabled={!p.exists}>
+                  <IconButton label={t('newChat')} className="size-7 opacity-0 group-hover:opacity-100" onClick={() => void attempt(() => newChat(p.id))} disabled={!p.exists}>
                     <MessageSquarePlus size={14} />
                   </IconButton>
+                  <IconButton label={lang === 'ar' ? 'إنشاء مساحة عمل Git منفصلة' : 'Create separate Git worktree'} className="size-7 opacity-0 group-hover:opacity-100" disabled={!p.exists} onClick={() => void attempt(async () => {
+                    const plan = await api.call('projects.inspectWorktree', p.id);
+                    setWorktree({ projectId: p.id, ...plan, parent: null });
+                  })}><GitBranch size={14} /></IconButton>
                 </div>
                 {isOpen && (
                   <div className="mt-0.5 space-y-0.5 ps-5">
@@ -223,8 +259,8 @@ export function Sidebar() {
                 )}
               </div>
             );
-          })
-        )}
+          })}
+        </>)}
       </nav>
 
       <div className="flex items-center gap-1 border-t border-line p-2">

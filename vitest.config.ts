@@ -14,6 +14,9 @@ export default defineConfig({
     },
   },
   test: {
+    // Bound native SQLite/MCP/shell test concurrency on desktop machines.
+    pool: 'threads',
+    maxWorkers: 2,
     include: ['packages/**/test/**/*.test.ts', 'apps/**/test/**/*.test.ts'],
   },
 });

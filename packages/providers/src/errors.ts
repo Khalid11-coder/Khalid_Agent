@@ -24,7 +24,7 @@ export class ProviderError extends Error {
   }
 }
 
-const RETRYABLE_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504, 529]);
+export const RETRYABLE_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504, 529]);
 
 export async function errorFromResponse(res: Response): Promise<ProviderError> {
   const raw = await res.text().catch(() => '');

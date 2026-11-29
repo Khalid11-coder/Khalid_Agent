@@ -8,6 +8,7 @@ import type {
   StoredMessage,
   StreamEvent,
   Todo,
+  Task,
   ToolCall,
   ToolDefinition,
   Usage,
@@ -15,6 +16,10 @@ import type {
 import { MessageAccumulator, ProviderError } from '@khalid-agent/providers';
 import {
   ToolError,
+  canonicalPath,
+  isInside,
+  readFileTool,
+  listDirTool,
   createToolState,
   detectShell,
   validateArgs,
@@ -25,13 +30,14 @@ import {
   type ToolState,
 } from '@khalid-agent/tools';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, relative, resolve } from 'node:path';
 import type { KhalidAgent } from './agent.js';
 import type { Compaction } from '@khalid-agent/storage';
 import { buildUserContent, checkAttachments, splitUserContent } from './attachments.js';
 import {
   DEFAULT_CONTEXT_WINDOW,
   KEEP_RATIO,
+  MAX_EFFECTIVE_CONTEXT_WINDOW,
   chooseCut,
   contextBudget,
   estimateTokens,
@@ -39,6 +45,7 @@ import {
   isContextOverflow,
   isUsableSummary,
   messagesTokens,
+  pruneVisibleMessages,
   renderTranscript,
   summaryRequest,
   type ContextBudget,
@@ -48,10 +55,12 @@ import { runHooks, type HookRun } from './hooks.js';
 import { memoryPromptSection, memoryTools } from './memory.js';
 import { expandSkill, loadSkills, skillsPromptSection, useSkillTool, type Skill } from './skills.js';
 import { createAgentTool } from './subagent.js';
+import { TaskLimitError, TaskReviewRequiredError, type TaskExecution, type TaskStartOptions } from './tasks.js';
 import { PermissionPolicy, suggestRules, type PermissionRules } from './permissions.js';
 import { cleanTitle, titlePrompt } from './titles.js';
 import type { ResolvedModel } from './provider-service.js';
 import { buildSystemPrompt, makeTitle } from './prompt.js';
+import { LoopGuard, type StepToolOutcome } from './loop-guard.js';
 import { ToolCallTextFilter, extractXmlToolCalls, repairToolHistory, toXmlHistory, xmlToolInstructions } from './xml-tools.js';
 
 export const DEFAULT_MAX_STEPS = 50;
@@ -101,7 +110,7 @@ export interface RewindResult {
 }
 
 export type AgentEvent =
-  | StreamEvent
+  | Exclude<StreamEvent, { type: 'provider_state' }>
   | { type: 'step_start'; step: number }
   /** The model rejected native tools; the turn continues with prompt-based (XML) tool calling. */
   | { type: 'tool_mode_fallback'; reason: string }
@@ -122,13 +131,20 @@ export type CompactionReason = 'auto' | 'overflow' | 'manual';
 export const CONTEXT_WINDOW_KEY = 'context_window_default';
 
 export interface StartOptions {
-  cwd: string;
+  /** null starts a chat without an attached project. */
+  cwd: string | null;
   /** Model ref; falls back to the default model at send time. */
   model?: string | null;
   systemPrompt?: string | null;
 }
 
 export interface SendOptions {
+  /** Durable tasks are enabled for root conversations. false is used internally for an owned attempt. */
+  task?: TaskStartOptions | false;
+  /** Shared execution context, including delegated work. */
+  execution?: TaskExecution;
+  resumingTask?: boolean;
+  skipPromptHooks?: boolean;
   signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
   temperature?: number;
@@ -164,7 +180,7 @@ export interface TurnResult {
   usage: Usage | undefined;
   /** Summed over all steps; null when the model's prices are unknown. */
   cost: number | null;
-  finishReason: FinishReason | 'max_steps';
+  finishReason: FinishReason | 'max_steps' | 'loop_detected';
   durationMs: number;
   model: ResolvedModel;
 }
@@ -184,7 +200,7 @@ function isToolsUnsupported(err: unknown): boolean {
     err instanceof ProviderError &&
     err.status !== undefined &&
     [400, 404, 422, 501].includes(err.status) &&
-    /\btools?\b|function.?call/i.test(err.message)
+    /(?:does not support|not support(?:ed)?|unsupported|unknown|unrecognized)\s+(?:the\s+)?(?:parameter[:\s]+)?["']?(?:tools?\b|function.?call)|(?:tools?|function.?calling)\s+(?:is |are )?(?:not supported|unsupported)/i.test(err.message)
   );
 }
 
@@ -195,7 +211,7 @@ function todoPromptSection(todos: Todo[]): string {
   return [
     '# Your task list (todo_write)',
     todoLines(todos),
-    'Keep it accurate: mark each step completed as soon as it is done, and never say the work is finished while steps are still open.',
+    'Keep it accurate: mark each step completed as soon as it is done (or "blocked" if an external/environment limitation prevents completing it), and never say the work is finished while actionable steps are still open.',
   ].join('\n');
 }
 
@@ -204,7 +220,7 @@ function openTasksReminder(open: Todo[]): string {
   return [
     '(Automatic reminder from Khalid_Agent, not from the user.) You ended your reply, but your task list still has unfinished steps:',
     todoLines(open),
-    'If the work is not finished, continue it now. If these steps are done or no longer needed, update the list with todo_write. ' +
+    'If the work is not finished, continue it now. If these steps are done, blocked by an environment limitation, or no longer needed, update the list with todo_write (using "completed" or "blocked"). ' +
       'Then give your final answer. Do not claim that something is done unless a tool call in this conversation actually did it.',
   ].join('\n');
 }
@@ -241,12 +257,6 @@ const toDefinition = (tool: Tool): ToolDefinition => ({
   function: { name: tool.name, description: tool.description, parameters: tool.parameters },
 });
 
-interface ToolOutcome {
-  toolName: string;
-  summary: string;
-  result: ToolResult;
-}
-
 /**
  * A persisted session and its agent loop: model → tool calls → results → model …, until the model answers
  * without calling tools. Every message, tool result and token is saved as it happens.
@@ -266,25 +276,26 @@ export class Conversation {
     /** 0 for chats, 1 for sub-agents (which cannot start sub-agents themselves). */
     readonly depth = 0,
   ) {
+    this.toolState.processes = agent.processes(current.id);
     this.toolState.todos = this.restoreTodos();
     this.memTools = memoryTools({ store: agent.store, projectId: () => this.current.projectId, sessionId: () => this.current.id });
   }
 
   static start(agent: KhalidAgent, options: StartOptions): Conversation {
-    const project = agent.project(options.cwd);
-    agent.store.projects.touch(project.id);
+    const project = options.cwd === null ? null : agent.project(options.cwd);
+    if (project) agent.store.projects.touch(project.id);
     const session = agent.store.sessions.create({
-      projectId: project.id,
+      projectId: project?.id ?? null,
       model: options.model ? agent.providers.resolveModel(options.model).ref : null,
       systemPrompt: options.systemPrompt ?? null,
     });
-    return new Conversation(agent, session, project.path);
+    return new Conversation(agent, session, project?.path ?? agent.generalWorkspace());
   }
 
   static resume(agent: KhalidAgent, idOrPrefix: string): Conversation {
     const session = agent.store.sessions.resolve(idOrPrefix);
     const project = session.projectId ? agent.store.projects.get(session.projectId) : null;
-    return new Conversation(agent, session, project?.path ?? process.cwd());
+    return new Conversation(agent, session, project?.path ?? agent.generalWorkspace());
   }
 
   /** The most recently active session in this folder's project, if any. */
@@ -340,6 +351,8 @@ export class Conversation {
       planMode?: boolean;
       /** A note for the model placed right after the message `afterSeq` (not stored; lasts for the turn). */
       reminder?: { afterSeq: number; text: string };
+      task?: Task;
+      loopGuardDirective?: string | null;
     } = {},
   ): ChatMessage[] {
     const tools = options.tools ?? [];
@@ -354,10 +367,15 @@ export class Conversation {
       memory: memoryPromptSection(this.memories(), tools.some((t) => t.name === 'memory_save')),
     });
     if (tools.some((t) => t.name === 'use_skill')) system += `\n\n${skillsPromptSection(loadSkills(this.agent.dataDir, this.cwd))}`;
+    if (this.current.projectId === null) system += '\n\nNo project is attached to this conversation. The working directory is a shared general-purpose folder for chats without a project; do not assume it is the user’s project. It does not sandbox shell commands.';
+    if (options.task) system += `\n\n# Current durable task\nGoal: ${options.task.goal}\nAcceptance criteria:\n${options.task.criteria.map((c) => `- ${c}`).join('\n') || '(not specified)'}\nUse todo_write to track remaining work. Use verify_command for meaningful executable checks and associate them with the relevant criterion. Report actual output and exit status, and explicitly identify checks that were not performed; a successful command does not prove the criterion by itself. Saved execution status is not proof that the acceptance criteria passed.`;
     if (tools.length && options.toolMode === 'xml') system += `\n\n${xmlToolInstructions(tools)}`;
     // The task list lives in old todo_write calls, which compaction summarizes away: repeat it here.
-    if (tools.some((t) => t.name === 'todo_write') && this.todos.some((t) => t.status !== 'completed')) {
+    if (tools.some((t) => t.name === 'todo_write') && this.todos.some((t) => t.status === 'pending' || t.status === 'in_progress')) {
       system += `\n\n${todoPromptSection(this.todos)}`;
+    }
+    if (options.loopGuardDirective) {
+      system += `\n\n${options.loopGuardDirective}`;
     }
 
     // After a compaction the model sees the summary instead of the messages it covers.
@@ -367,7 +385,7 @@ export class Conversation {
       system += `\n\n# Summary of the earlier conversation\nEarlier messages were summarized to fit the context window:\n\n${compaction.summary}`;
     }
 
-    let raw = visible.map((m) => m.message);
+    let raw = pruneVisibleMessages(visible);
     const reminder = options.reminder;
     if (reminder) {
       const at = visible.findIndex((m) => m.seq === reminder.afterSeq);
@@ -407,11 +425,11 @@ export class Conversation {
    * Summarizes the oldest part of the conversation (everything except roughly the last 30% of the window) so
    * later requests fit. History is kept; returns null when there is nothing old enough to summarize.
    */
-  async compact(options: { signal?: AbortSignal; onEvent?: (event: AgentEvent) => void; reason?: CompactionReason } = {}): Promise<Compaction | null> {
+  async compact(options: { signal?: AbortSignal; onEvent?: (event: AgentEvent) => void; reason?: CompactionReason; execution?: TaskExecution } = {}): Promise<Compaction | null> {
     const { store, providers } = this.agent;
     const model = this.model();
     const budget = this.contextBudget(model);
-    const usable = budget.window - budget.reserve;
+    const usable = Math.min(budget.window, MAX_EFFECTIVE_CONTEXT_WINDOW) - budget.reserve;
     const previous = store.compactions.latest(this.id);
     const active = this.history().filter((m) => !previous || m.seq > previous.uptoSeq);
     const reason = options.reason ?? 'manual';
@@ -428,17 +446,20 @@ export class Conversation {
     // ~3 characters per token leaves the summarizer room for its own answer.
     const transcript = renderTranscript(covered, Math.floor(usable * 0.6 * 3));
     const summarize = async (retry: boolean): Promise<string> => {
+      const messages = summaryRequest(previous?.summary ?? null, transcript, retry);
+      const maxTokens = options.execution ? options.execution.beforeModel(model, messagesTokens(messages), Math.min(4000, budget.reserve)) : Math.min(4000, budget.reserve);
       const result = await providers
         .client(model.provider)
         .complete(
           {
             model: model.modelId,
-            messages: summaryRequest(previous?.summary ?? null, transcript, retry),
-            maxTokens: Math.min(4000, budget.reserve),
+            messages,
+            maxTokens,
             temperature: 0.2,
           },
           options.signal,
-        );
+        ).catch((err: unknown) => { options.execution?.recordCost(null); throw err; });
+      options.execution?.recordCost(computeCost(result.usage, model));
       if (result.usage) store.sessions.addUsage(this.id, result.usage.promptTokens, result.usage.completionTokens, computeCost(result.usage, model));
       if (result.finishReason === 'aborted') throw new Error('Compaction cancelled');
       return (typeof result.message.content === 'string' ? result.message.content : '').trim();
@@ -486,7 +507,9 @@ export class Conversation {
       kind: 'subagent',
       parentSessionId: this.id,
     });
-    return new Conversation(this.agent, session, this.cwd, this.depth + 1);
+    const child = new Conversation(this.agent, session, this.cwd, this.depth + 1);
+    for (const action of ['allow', 'ask', 'deny'] as const) child.sessionRules[action].push(...this.sessionRules[action]);
+    return child;
   }
 
   /** Adds usage spent elsewhere on this session's behalf (sub-agents) to its totals. */
@@ -515,7 +538,7 @@ export class Conversation {
     // First definition of a name wins (built-ins cannot be shadowed by an MCP server).
     const unique = all.filter((t, i) => all.findIndex((x) => x.name === t.name) === i);
     if (this.depth === 0 && options.subagents !== false) {
-      unique.push(createAgentTool({ parent: this, tools: [...unique], mode, approve: options.approve, emit }));
+      unique.push(createAgentTool({ parent: this, tools: [...unique], mode, approve: options.approve, emit, execution: options.execution }));
     }
     return unique.filter((t) => mode !== 'plan' || t.risk === 'read');
   }
@@ -536,6 +559,7 @@ export class Conversation {
   }
 
   async send(input: string, options: SendOptions = {}): Promise<TurnResult> {
+    if (this.depth === 0 && options.task !== false) return this.agent.tasks.run(this, input, options);
     const { store } = this.agent;
     const model = this.model();
     const client = this.agent.providers.client(model.provider);
@@ -552,7 +576,7 @@ export class Conversation {
     // "/skill-name args" becomes the skill's instructions; the original text is kept in meta for UIs.
     const expanded = expandSkill(input, skills);
     let content = expanded?.text ?? input;
-    const promptRuns = await runHooks(hooks, { event: 'UserPromptSubmit', sessionId: this.id, projectDir: this.cwd, prompt: content }, signal);
+    const promptRuns = options.skipPromptHooks ? [] : await runHooks(hooks, { event: 'UserPromptSubmit', sessionId: this.id, projectDir: this.cwd, prompt: content }, signal, options.execution, options.resumingTask);
     for (const run of promptRuns) emit({ type: 'hook', run });
     const blocker = promptRuns.find((r) => r.blocking);
     if (blocker) throw new Error(`Blocked by a UserPromptSubmit hook (${blocker.command}): ${blocker.output || 'no reason given'}`);
@@ -565,9 +589,18 @@ export class Conversation {
       throw new Error(`${model.ref} cannot read images. Choose a model with vision, or remove the image.`);
     }
     const meta: Record<string, unknown> = {};
+    if (options.execution) meta.taskId = options.execution.taskId;
     if (expanded) Object.assign(meta, { skill: expanded.skill.name, input });
     if (attachments.length) meta.attachments = attachments.map((a) => ({ name: a.name, kind: a.kind, size: a.size }));
-    const userMessage = store.messages.append(this.id, { role: 'user', content: buildUserContent(content, attachments) }, Object.keys(meta).length ? { meta } : {});
+    const userMessage = store.db.transaction(() => {
+      const message = store.messages.append(this.id, { role: 'user', content: buildUserContent(content, attachments) }, Object.keys(meta).length ? { meta } : {});
+      if (options.execution && this.depth === 0) store.tasks.markMessage(options.execution.taskId, options.execution.owner, message.seq);
+      return message;
+    })();
+    const discardUserMessage = () => store.db.transaction(() => {
+      store.messages.delete(userMessage.id);
+      if (options.execution && this.depth === 0) store.tasks.unmarkMessage(options.execution.taskId, options.execution.owner, userMessage.seq);
+    })();
     const started = Date.now();
     const usage: Usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     let sawUsage = false;
@@ -575,34 +608,60 @@ export class Conversation {
     let final: AssistantMessage = { role: 'assistant', content: '' };
     let finishReason: TurnResult['finishReason'] = 'stop';
     let steps = 0;
+    let emittedStep = 0;
     let toolCalls = 0;
     let produced = false;
     let overflowRetried = false;
-    let compactionFailed = false;
+    let compactionRetryAtStep = 0;
+    let remindedOpenTasks = false;
     let reminder: { afterSeq: number; text: string } | undefined;
+    const latestCompaction = store.compactions.latest(this.id);
+    const initialLoadedSkills = this.history()
+      .filter((m) => (!latestCompaction || m.seq > latestCompaction.uptoSeq) && !m.meta?.isError && typeof m.meta?.skill === 'string')
+      .map((m) => String(m.meta!.skill));
+    const loopGuard = new LoopGuard({ cwd: this.cwd, initialLoadedSkills });
 
     for (;;) {
+      const halting = loopGuard.isTerminated();
       if (steps >= maxSteps) {
-        finishReason = 'max_steps';
+        finishReason = halting ? 'loop_detected' : 'max_steps';
+        if (halting && this.depth === 0 && options.execution && !options.execution.limitReason) {
+          options.execution.limitReason = loopGuard.terminationReason();
+        }
         break;
       }
       steps++;
-      emit({ type: 'step_start', step: steps });
+      if (steps > emittedStep) {
+        emittedStep = steps;
+        emit({ type: 'step_start', step: steps });
+      }
 
+      const activeTools = halting ? [] : tools;
       const acc = new MessageAccumulator();
-      const xml = tools.length > 0 && toolMode === 'xml';
+      const xml = activeTools.length > 0 && toolMode === 'xml';
       const filter = xml ? new ToolCallTextFilter() : null;
+      let requested = false;
       try {
-        const build = () => this.buildMessages({ tools, toolMode, planMode: mode === 'plan', reminder });
+        const build = () =>
+          this.buildMessages({
+            tools: activeTools,
+            toolMode,
+            planMode: mode === 'plan',
+            reminder,
+            task: options.execution?.task,
+            loopGuardDirective: loopGuard.systemPromptDirective(),
+          });
         let messages = build();
-        if (options.autoCompact !== false && !compactionFailed && this.estimateRequest(messages, tools) > this.contextBudget(model).trigger) {
+        if (options.autoCompact !== false && steps >= compactionRetryAtStep && this.estimateRequest(messages, activeTools) > this.contextBudget(model).trigger) {
           try {
-            if (await this.compact({ signal, onEvent: emit, reason: 'auto' })) messages = build();
+            if (await this.compact({ signal, onEvent: emit, reason: 'auto', execution: options.execution })) {
+              loopGuard.onCompaction();
+              messages = build();
+            }
           } catch (err) {
-            if (signal.aborted) throw err;
-            // Not fatal: try the request uncompacted (the overflow retry below may still rescue it). Not again this
-            // turn, or every step would pay for another failed summary.
-            compactionFailed = true;
+            if (signal.aborted || err instanceof TaskLimitError || err instanceof TaskReviewRequiredError) throw err;
+            // Cooldown for 4 steps so we don't pay for a failed summary on every immediate step, without disabling compaction forever.
+            compactionRetryAtStep = steps + 4;
             emit({ type: 'compaction_failed', error: err instanceof Error ? err.message : String(err) });
           }
         }
@@ -612,9 +671,12 @@ export class Conversation {
           temperature: options.temperature,
           maxTokens: options.maxTokens,
         };
-        if (tools.length && toolMode === 'native') request.tools = tools.map(toDefinition);
+        if (activeTools.length && toolMode === 'native') request.tools = activeTools.map(toDefinition);
+        if (options.execution) request.maxTokens = options.execution.beforeModel(model, this.estimateRequest(messages, activeTools), request.maxTokens);
+        requested = true;
         for await (const event of client.streamChat(request, signal)) {
           acc.push(event);
+          if (event.type === 'provider_state') continue;
           if (filter && event.type === 'text') {
             const visible = filter.push(event.delta);
             if (visible) emit({ type: 'text', delta: visible });
@@ -623,7 +685,8 @@ export class Conversation {
         const rest = filter?.flush();
         if (rest) emit({ type: 'text', delta: rest });
       } catch (err) {
-        if (tools.length && toolMode === 'native' && acc.isEmpty && isToolsUnsupported(err)) {
+        if (requested) options.execution?.recordCost(computeCost(acc.usage, model));
+        if (activeTools.length && toolMode === 'native' && acc.isEmpty && isToolsUnsupported(err)) {
           toolMode = 'xml';
           this.rememberNoNativeTools(model);
           emit({ type: 'tool_mode_fallback', reason: (err as Error).message });
@@ -633,25 +696,50 @@ export class Conversation {
         // The model's real limit was smaller than we thought: compact once and retry the step.
         if (acc.isEmpty && !overflowRetried && options.autoCompact !== false && isContextOverflow(err)) {
           overflowRetried = true;
-          if (await this.compact({ signal, onEvent: emit, reason: 'overflow' })) {
-            steps--;
-            continue;
+          try {
+            if (await this.compact({ signal, onEvent: emit, reason: 'overflow', execution: options.execution })) {
+              loopGuard.onCompaction();
+              steps--;
+              continue;
+            }
+          } catch (compactErr) {
+            if (signal.aborted || compactErr instanceof TaskLimitError || compactErr instanceof TaskReviewRequiredError) {
+              throw compactErr;
+            }
+            emit({ type: 'compaction_failed', error: compactErr instanceof Error ? compactErr.message : String(compactErr) });
           }
         }
         // Keep partial output; if the turn produced nothing, forget the user message so a retry starts clean.
         if (!acc.isEmpty) store.messages.append(this.id, acc.toMessage(), { model: model.ref, finishReason: 'error' });
-        else if (!produced) store.messages.delete(userMessage.id);
+        else if (!produced) discardUserMessage();
         throw err;
       }
 
+      // Consume the one-shot reminder once the model has actually seen and answered it.
+      reminder = undefined;
+
       const reason = acc.finishReason ?? 'stop';
+      options.execution?.recordCost(computeCost(acc.usage, model));
       if (acc.isEmpty && reason === 'aborted') {
-        if (!produced) store.messages.delete(userMessage.id);
+        if (!produced) discardUserMessage();
         finishReason = 'aborted';
         break;
       }
 
-      const message = this.withUniqueCallIds(xml ? extractXmlToolCalls(acc.toMessage()) : acc.toMessage());
+      const rawMessage = this.withUniqueCallIds(xml ? extractXmlToolCalls(acc.toMessage()) : acc.toMessage());
+      const rawContent = rawMessage.content?.trim() ?? '';
+      const haltContent = !rawContent
+        ? loopGuard.formatTerminationReport()
+        : /\bLoopGuard\b/.test(rawContent)
+          ? rawMessage.content!
+          : `${rawMessage.content!.trimEnd()}\n\n---\n${loopGuard.formatTerminationReport()}`;
+      const message: AssistantMessage = halting
+        ? {
+            ...rawMessage,
+            tool_calls: undefined,
+            content: haltContent,
+          }
+        : rawMessage;
       const stepCost = computeCost(acc.usage, model);
       if (acc.usage) {
         sawUsage = true;
@@ -661,12 +749,13 @@ export class Conversation {
       }
       cost = cost === null || stepCost === null ? null : cost + stepCost;
 
+      const storedFinishReason = halting ? 'loop_detected' : reason;
       const stored = store.messages.append(this.id, message, {
         model: model.ref,
         promptTokens: acc.usage?.promptTokens ?? null,
         completionTokens: acc.usage?.completionTokens ?? null,
         cost: stepCost,
-        finishReason: reason,
+        finishReason: storedFinishReason,
       });
       store.sessions.addUsage(this.id, acc.usage?.promptTokens ?? 0, acc.usage?.completionTokens ?? 0, stepCost);
       if (!produced) {
@@ -674,38 +763,84 @@ export class Conversation {
         this.current = store.sessions.update(this.id, { model: model.ref, title: this.current.title ?? makeTitle(input) });
       }
       final = message;
-      finishReason = reason;
+      finishReason = storedFinishReason;
+
+      if (halting) {
+        if (this.depth === 0 && options.execution && !options.execution.limitReason) {
+          options.execution.limitReason = loopGuard.terminationReason();
+        }
+        break;
+      }
 
       const calls = message.tool_calls ?? [];
-      if (reason === 'aborted' || tools.length === 0) break;
+      if (reason === 'aborted' || tools.length === 0 || (calls.length > 0 && reason !== 'tool_calls' && reason !== 'stop')) break;
       if (calls.length === 0) {
-        // Stopped while its own task list still has open steps (after doing some work this turn): remind it once.
-        const open = this.todos.filter((t) => t.status !== 'completed');
-        const canRemind = !reminder && reason === 'stop' && toolCalls > 0 && open.length > 0 && steps < maxSteps;
+        // Stopped while its own task list still has open steps (after doing some work this turn): remind it once,
+        // unless LoopGuard indicates unresolved errors/replan (where the model is stopping to report a blocker).
+        const open = this.todos.filter((t) => t.status === 'pending' || t.status === 'in_progress');
+        const canRemind =
+          !remindedOpenTasks &&
+          !loopGuard.hasUnresolvedFailures() &&
+          reason === 'stop' &&
+          toolCalls > 0 &&
+          open.length > 0 &&
+          steps < maxSteps;
         if (canRemind && tools.some((t) => t.name === 'todo_write')) {
+          remindedOpenTasks = true;
           reminder = { afterSeq: stored.seq, text: openTasksReminder(open) };
           continue;
         }
         break;
       }
 
-      const runOne = (call: ToolCall): Promise<ToolOutcome> =>
+      const runOne = (call: ToolCall): Promise<StepToolOutcome> =>
         signal.aborted
-          ? Promise.resolve({ toolName: call.function.name, summary: '', result: { output: 'Cancelled by the user.', isError: true } })
-          : this.runTool(call, tools, mode, options.approve, signal, emit, userMessage.seq, hooks);
-      const save = (call: ToolCall, outcome: ToolOutcome) =>
+          ? Promise.resolve({
+              toolName: call.function.name,
+              risk: 'read',
+              summary: '',
+              result: { output: 'Cancelled by the user.', isError: true },
+              madeProgress: false,
+            })
+          : this.runTool(call, tools, mode, options.approve, signal, emit, userMessage.seq, hooks, loopGuard, options.execution);
+      const save = (call: ToolCall, outcome: StepToolOutcome) =>
         store.messages.append(
           this.id,
           { role: 'tool', tool_call_id: call.id, content: outcome.result.output },
           { meta: { tool: outcome.toolName, summary: outcome.summary, isError: Boolean(outcome.result.isError), ...outcome.result.meta } },
         );
       toolCalls += calls.length;
-      if (calls.length > 1 && calls.every((c) => this.canRunConcurrently(c, tools))) {
-        const outcomes = await Promise.all(calls.map(runOne));
-        calls.forEach((call, i) => save(call, outcomes[i]!));
+      const outcomes: Array<StepToolOutcome | undefined> = new Array(calls.length);
+      let batchError: unknown;
+      const runIndexed = async (call: ToolCall, i: number) => {
+        const outcome = await runOne(call);
+        outcomes[i] = outcome;
+        return outcome;
+      };
+      if (!options.execution?.hasCostLimit && calls.length > 1 && calls.every((c) => this.canRunConcurrently(c, tools))) {
+        try {
+          await Promise.all(calls.map(runIndexed));
+        } catch (err) {
+          batchError = err;
+        }
       } else {
-        for (const call of calls) save(call, await runOne(call));
+        try {
+          for (let i = 0; i < calls.length; i++) {
+            await runIndexed(calls[i]!, i);
+          }
+        } catch (err) {
+          batchError = err;
+        }
       }
+      const completedOutcomes = outcomes.filter((o): o is StepToolOutcome => o !== undefined);
+      if (!signal.aborted && batchError === undefined && completedOutcomes.length === calls.length) {
+        loopGuard.afterStep(completedOutcomes);
+      }
+      for (let i = 0; i < calls.length; i++) {
+        const outcome = outcomes[i];
+        if (outcome) save(calls[i]!, outcome);
+      }
+      if (batchError !== undefined) throw batchError;
       if (signal.aborted) {
         finishReason = 'aborted';
         break;
@@ -713,15 +848,33 @@ export class Conversation {
     }
 
     if (!signal.aborted && hooks.some((h) => h.event === 'Stop')) {
-      const runs = await runHooks(hooks, { event: 'Stop', sessionId: this.id, projectDir: this.cwd }, signal);
-      for (const run of runs) emit({ type: 'hook', run });
+      try {
+        const runs = await runHooks(hooks, { event: 'Stop', sessionId: this.id, projectDir: this.cwd }, signal, options.execution);
+        for (const run of runs) emit({ type: 'hook', run });
+      } catch (err) {
+        if (!signal.aborted) {
+          emit({
+            type: 'hook',
+            run: {
+              event: 'Stop',
+              command: '',
+              exitCode: null,
+              blocking: false,
+              output: err instanceof Error ? err.message : String(err),
+              timedOut: false,
+            },
+          });
+        }
+      }
     }
 
     this.current = store.sessions.get(this.id) ?? this.current;
-    if (untitled && produced && options.autoTitle !== false && this.current.title) {
+    if (untitled && produced && options.autoTitle !== false && this.current.title &&
+      (!options.execution || options.execution.task.modelCalls < options.execution.task.limits.maxSteps)) {
       const heuristic = this.current.title;
       // In the background: the turn is already answered; the title arrives a moment later.
-      this.pendingTitle = this.generateTitle(heuristic).catch(() => null);
+      this.pendingTitle = this.generateTitle(heuristic, options.execution).catch(() => null);
+      if (options.execution) await this.pendingTitle;
     }
     return {
       message: final,
@@ -744,7 +897,9 @@ export class Conversation {
     emit: (event: AgentEvent) => void,
     turnSeq: number,
     hooks: ResolvedHook[],
-  ): Promise<ToolOutcome> {
+    loopGuard: LoopGuard,
+    execution?: TaskExecution,
+  ): Promise<StepToolOutcome> {
     const toolName = call.function.name;
     const started = Date.now();
     let summary = '';
@@ -753,24 +908,26 @@ export class Conversation {
       if (!announced) emit({ type: 'tool_start', call, toolName, summary });
       announced = true;
     };
-    const finish = (result: ToolResult): ToolOutcome => {
+    const finishOutcome = (outcome: StepToolOutcome): StepToolOutcome => {
       announce();
-      emit({ type: 'tool_end', call, toolName, summary, result, durationMs: Date.now() - started });
-      return { toolName, summary, result };
+      emit({ type: 'tool_end', call, toolName, summary, result: outcome.result, durationMs: Date.now() - started });
+      return outcome;
     };
+    const finishEarlyFailure = (result: ToolResult, risk: ToolRisk = 'read'): StepToolOutcome =>
+      finishOutcome(loopGuard.recordEarlyFailure(toolName, summary, result, risk));
 
     const tool = tools.find((t) => t.name === toolName);
     if (!tool) {
-      return finish({ output: `Unknown tool "${toolName}". Available tools: ${tools.map((t) => t.name).join(', ')}.`, isError: true });
+      return finishEarlyFailure({ output: `Unknown tool "${toolName}". Available tools: ${tools.map((t) => t.name).join(', ')}.`, isError: true });
     }
     let raw: unknown;
     try {
       raw = parseArguments(call.function.arguments);
     } catch (err) {
-      return finish({ output: `The arguments are not valid JSON (${(err as Error).message}). Send a single JSON object.`, isError: true });
+      return finishEarlyFailure({ output: `The arguments are not valid JSON (${(err as Error).message}). Send a single JSON object.`, isError: true }, tool.risk);
     }
     const checked = validateArgs(tool.parameters, raw);
-    if (!checked.ok) return finish({ output: `Invalid arguments: ${checked.error}`, isError: true });
+    if (!checked.ok) return finishEarlyFailure({ output: `Invalid arguments: ${checked.error}`, isError: true }, tool.risk);
     const input = checked.value;
     try {
       summary = tool.summary(input);
@@ -779,6 +936,21 @@ export class Conversation {
     }
     announce();
 
+    const policy = this.policy();
+    const subject = tool.subject?.(input) ?? null;
+    let evaluation = policy.evaluate(tool, input);
+    let physicalRoot: string;
+    const permissionPath = (physical: string) => isInside(physicalRoot, physical) ? resolve(this.cwd, relative(physicalRoot, physical)) : physical;
+    try {
+      physicalRoot = await canonicalPath(this.cwd);
+      if (subject?.kind === 'path') {
+        const resolved = policy.evaluateSubject(tool, { kind: 'path', path: permissionPath(await canonicalPath(resolve(this.cwd, subject.path))) });
+        if (resolved.action === 'deny' || (evaluation.action !== 'deny' && resolved.action === 'ask')) evaluation = resolved;
+      }
+    } catch (err) {
+      return finishEarlyFailure({ output: `Cannot resolve tool path: ${(err as Error).message}`, isError: true }, tool.risk);
+    }
+    let pathApproved = false;
     const ctx: ToolContext = {
       root: this.cwd,
       cwd: this.cwd,
@@ -786,48 +958,103 @@ export class Conversation {
       state: this.toolState,
       beforeWrite: (abs) => this.snapshot(turnSeq, abs),
       callId: call.id,
+      canReadPath: async (abs, kind) => {
+        const physical = permissionPath(await canonicalPath(abs));
+        const readTool = kind === 'directory' ? listDirTool : readFileTool;
+        for (const path of new Set([abs, physical])) {
+          // Search/list calls must also respect restrictions on direct file reads.
+          for (const checkedTool of new Set([tool.risk === 'read' ? tool : readTool, readTool])) {
+            const result = policy.evaluateSubject(checkedTool, { kind: 'path', path });
+            if (result.action === 'deny') return false;
+            if (result.action === 'ask' && !(pathApproved && subject?.kind === 'path' &&
+              resolve(this.cwd, subject.path) === abs && result.rule === evaluation.rule)) return false;
+          }
+        }
+        return true;
+      },
     };
     const hookBase = { sessionId: this.id, projectDir: this.cwd, tool: toolName, input };
-    const pre = await runHooks(hooks, { ...hookBase, event: 'PreToolUse' }, signal);
-    for (const run of pre) emit({ type: 'hook', run });
-    const veto = pre.find((r) => r.blocking);
-    if (veto) {
-      return finish({ output: `Blocked by a PreToolUse hook (${veto.command}): ${veto.output || 'no reason given'}`, isError: true, meta: { hookBlocked: true } });
-    }
-    const evaluation = this.policy().evaluate(tool, input);
     if (evaluation.action === 'deny') {
-      return finish({
-        output: `Blocked by the permission rule "${evaluation.rule}" (${evaluation.scope}). Do not retry this; tell the user if you need it.`,
-        isError: true,
-        meta: { blocked: evaluation.rule },
-      });
+      return finishEarlyFailure(
+        {
+          output: `Blocked by the permission rule "${evaluation.rule}" (${evaluation.scope}). Do not retry this; tell the user if you need it.`,
+          isError: true,
+          meta: { blocked: evaluation.rule },
+        },
+        tool.risk,
+      );
     }
-    const needsApproval = evaluation.action === 'ask' || (evaluation.action === 'default' && tool.risk !== 'read' && mode === 'ask');
+
+    const preCheck = await loopGuard.beforeToolCall(tool, input, this.toolState);
+    if (preCheck.blocked) {
+      return finishOutcome(loopGuard.recordBlockedCall(tool, input, summary, preCheck));
+    }
+
+    let inFlightAcquired = true;
+    const repeated = tool.risk === 'read' && toolName !== 'agent' ? undefined : execution?.repeatedEffect(toolName, input);
+    if (repeated) summary = `Previously completed in this task; repeat: ${summary}`;
+    const needsApproval = Boolean(repeated) || evaluation.action === 'ask' || (evaluation.action === 'default' && tool.risk !== 'read' && mode === 'ask');
+    let action: ReturnType<TaskExecution['begin']> | undefined;
+    let trackedAbsPath: string | null = null;
     try {
       if (needsApproval) {
         const preview = tool.preview ? await tool.preview(input, ctx) : {};
-        const suggestedRules = suggestRules(tool, input, this.cwd);
+        const suggestedRules = repeated ? [] : suggestRules(tool, input, this.cwd);
+        execution?.approval(true);
         const decision: ApprovalDecision = approve
           ? await approve({ toolName, risk: tool.risk, call, input, summary, diff: preview.diff, rule: evaluation.rule, suggestedRules, signal })
           : { allow: false, feedback: 'No one is available to approve this action.' };
-        if (signal.aborted) return finish({ output: 'Cancelled by the user.', isError: true });
+        if (signal.aborted) {
+          return finishOutcome({
+            toolName,
+            risk: tool.risk,
+            summary,
+            result: { output: 'Cancelled by the user.', isError: true },
+            madeProgress: false,
+          });
+        }
+        execution?.approval(false);
         if (!decision.allow) {
           const what = tool.risk === 'execute' ? 'command' : 'change';
           const feedback = decision.feedback ? ` Their feedback: ${decision.feedback}` : ' Ask how to proceed, or take another approach.';
-          return finish({ output: `The user denied this ${what}.${feedback}`, isError: true, meta: { denied: true } });
+          return finishEarlyFailure({ output: `The user denied this ${what}.${feedback}`, isError: true, meta: { denied: true } }, tool.risk);
         }
         if (decision.remember && suggestedRules.length) this.rememberRules(suggestedRules, decision.remember);
+        pathApproved = true;
       }
+      const pre = await runHooks(hooks, { ...hookBase, event: 'PreToolUse' }, signal, execution);
+      for (const run of pre) emit({ type: 'hook', run });
+      const veto = pre.find((r) => r.blocking);
+      if (veto) {
+        return finishEarlyFailure(
+          { output: `Blocked by a PreToolUse hook (${veto.command}): ${veto.output || 'no reason given'}`, isError: true, meta: { hookBlocked: true } },
+          tool.risk,
+        );
+      }
+      if (toolName === 'write_file' || toolName === 'edit_file') {
+        trackedAbsPath = await loopGuard.captureFileBeforeWrite(input.path);
+      }
+      action = execution?.begin({ sessionId: this.id, callId: call.id, tool: toolName, input,
+        risk: toolName === 'agent' && input.mode === 'general' ? 'execute' : tool.risk, kind: 'tool' });
       let result = await tool.run(input, ctx);
-      const post = await runHooks(hooks, { ...hookBase, event: 'PostToolUse', output: result.output.slice(0, 8000) }, signal);
+      if (action) execution!.finish(action, result, signal.aborted || result.meta?.timedOut === true);
+      const post = await runHooks(hooks, { ...hookBase, event: 'PostToolUse', output: result.output.slice(0, 8000) }, signal, execution);
       for (const run of post) emit({ type: 'hook', run });
       // Exit code 2 from a PostToolUse hook is feedback for the model (e.g. lint errors after an edit).
       const feedback = post.filter((r) => r.blocking && r.output).map((r) => r.output);
       if (feedback.length) result = { ...result, output: `${result.output}\n\nHook feedback:\n${feedback.join('\n\n')}` };
-      return finish(result);
+      const outcome = await loopGuard.afterToolCall(tool, input, summary, result, trackedAbsPath);
+      inFlightAcquired = false;
+      return finishOutcome(outcome);
     } catch (err) {
       const message = err instanceof ToolError ? err.message : `Tool failed: ${err instanceof Error ? err.message : String(err)}`;
-      return finish({ output: message, isError: true });
+      if (action) execution!.finish(action, { output: message, isError: true }, !(err instanceof ToolError));
+      if (err instanceof TaskReviewRequiredError || err instanceof TaskLimitError || signal.aborted) throw err;
+      const outcome = await loopGuard.afterToolCall(tool, input, summary, { output: message, isError: true }, trackedAbsPath);
+      inFlightAcquired = false;
+      return finishOutcome(outcome);
+    } finally {
+      if (inFlightAcquired) loopGuard.releaseInFlight(toolName, input);
     }
   }
 
@@ -835,7 +1062,7 @@ export class Conversation {
    * Asks the title model for a short title and stores it. With `replacing`, the title is only replaced if
    * it still equals that value (so a title the user set meanwhile is kept). Returns the new title, or null.
    */
-  async generateTitle(replacing?: string): Promise<string | null> {
+  async generateTitle(replacing?: string, execution?: TaskExecution): Promise<string | null> {
     const { store, providers } = this.agent;
     const titleRef = providers.titleModelRef();
     if (titleRef === 'off') return null;
@@ -850,15 +1077,18 @@ export class Conversation {
     } catch {
       model = this.model();
     }
+    const messages = titlePrompt(firstUser.message, firstAnswer?.message);
+    const maxTokens = execution ? execution.beforeModel(model, messagesTokens(messages), 200) : 200;
     const result = await providers.client(model.provider).complete(
       {
         model: model.modelId,
-        messages: titlePrompt(firstUser.message, firstAnswer?.message),
-        maxTokens: 200,
+        messages,
+        maxTokens,
         temperature: 0.2,
       },
-      AbortSignal.timeout(30_000),
-    );
+      execution ? AbortSignal.any([AbortSignal.timeout(30_000), execution.signal]) : AbortSignal.timeout(30_000),
+    ).catch((err: unknown) => { execution?.recordCost(null); throw err; });
+    execution?.recordCost(computeCost(result.usage, model));
     if (result.usage) store.sessions.addUsage(this.id, result.usage.promptTokens, result.usage.completionTokens, computeCost(result.usage, model));
     const title = cleanTitle(typeof result.message.content === 'string' ? result.message.content : '');
     const now = store.sessions.get(this.id);
@@ -939,6 +1169,18 @@ export class Conversation {
     const { files = true, conversation = true } = options;
     const turn = this.turns().find((t) => t.seq === seq);
     if (!turn) throw new Error(`No user message #${seq} in this session`);
+    const history = this.history();
+    const affectedCallIds = new Set(history.filter((m) => m.seq >= seq).flatMap((m) => m.message.role === 'assistant' ? (m.message.tool_calls ?? []).map((call) => call.id) : []));
+    const invalidated: string[] = [];
+    for (const task of this.agent.tasks.list(this.id)) {
+      if (task.owner) throw new Error('Pause the running task before rewinding this chat');
+      const affectsMessage = history.some((m) => m.seq >= seq && m.meta?.taskId === task.id);
+      const affectsAction = this.agent.store.tasks.actions(task.id).some((a) => a.sessionId === this.id && affectedCallIds.has(a.callId));
+      if (!(affectsMessage || affectsAction)) continue;
+      if (['paused', 'failed', 'limit_reached', 'needs_review', 'queued'].includes(task.status)) throw new Error('Cancel or finish the interrupted task before rewinding its history');
+      if (task.status === 'completed') invalidated.push(task.id);
+    }
+    if (files || conversation) for (const id of invalidated) this.agent.store.tasks.update(id, { status: 'invalidated', error: 'The task was invalidated because its files or conversation were rewound.' });
     const { snapshots, messages } = this.agent.store;
     const restored: string[] = [];
     const deleted: string[] = [];

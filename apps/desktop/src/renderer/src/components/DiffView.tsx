@@ -5,7 +5,7 @@ export function DiffView({ diff, max = 400 }: { diff: string; max?: number }) {
   const lines = diff.split('\n');
   const shown = lines.slice(0, max);
   return (
-    <div className="ltr-block overflow-x-auto rounded-lg border border-line bg-[#0b0e14] font-mono text-[12px] leading-[1.55]">
+    <div className="ltr-block overflow-x-auto rounded-lg border border-line bg-[#0b0e14] font-mono text-[12px] leading-[1.55]" dir="ltr">
       {shown.map((line, i) => {
         const kind = line.startsWith('+++') || line.startsWith('---') ? 'head' : line.startsWith('@@') ? 'hunk' : line[0];
         return (

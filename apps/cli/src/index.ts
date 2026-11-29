@@ -9,6 +9,7 @@ import { registerModelCommands } from './commands/models.js';
 import { registerPermissionCommands } from './commands/permissions.js';
 import { registerProviderCommands } from './commands/providers.js';
 import { registerSessionCommands } from './commands/sessions.js';
+import { registerTaskCommands } from './commands/tasks.js';
 import { closeAgent, disposeAgent, getAgent } from './context.js';
 import { InputCancelled } from './input.js';
 import { fail, out } from './ui.js';
@@ -29,11 +30,14 @@ const program = new Command()
   .enablePositionalOptions()
   .showHelpAfterError('(run "ka --help" for usage)');
 
-addChatOptions(program).action((flags: ChatFlags) => runChat(flags));
+addChatOptions(
+  program.argument('[prompt...]', 'optional first message'),
+).action((prompt: string[], flags: ChatFlags) => runChat(flags, prompt.join(' ')));
 registerChatCommand(program);
 registerProviderCommands(program);
 registerModelCommands(program);
 registerSessionCommands(program);
+registerTaskCommands(program);
 registerPermissionCommands(program);
 registerMemoryCommands(program);
 registerExtensionCommands(program);

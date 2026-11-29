@@ -18,6 +18,7 @@ import type {
 } from '../../shared/api';
 
 export const api = window.ka;
+export const GENERAL_SESSIONS = '__general__';
 
 /** What is streaming right now in a session (not yet persisted). */
 export interface LiveTurn {
@@ -127,9 +128,10 @@ export async function attempt<T>(fn: () => Promise<T>): Promise<T | undefined> {
 export async function boot(): Promise<void> {
   const [info, ui] = await Promise.all([api.call('app.info'), api.call('app.ui')]);
   set({ info, ui });
-  await Promise.all([refreshProviders(), refreshProjects()]);
+  await Promise.all([refreshProviders(), refreshProjects(), refreshSessions(null)]);
   const first = get().projects.find((p) => p.exists);
   if (first) await selectProject(first.id);
+  else await selectGeneral();
   set({ ready: true });
 }
 
@@ -142,9 +144,9 @@ export async function refreshProjects(): Promise<void> {
   set({ projects: await api.call('projects.list') });
 }
 
-export async function refreshSessions(projectId: string): Promise<void> {
+export async function refreshSessions(projectId: string | null): Promise<void> {
   const list = await api.call('sessions.list', projectId);
-  set((s) => ({ sessions: { ...s.sessions, [projectId]: list } }));
+  set((s) => ({ sessions: { ...s.sessions, [projectId ?? GENERAL_SESSIONS]: list } }));
 }
 
 export async function refreshDetail(sessionId = get().activeSessionId): Promise<void> {
@@ -158,11 +160,19 @@ export async function refreshDetail(sessionId = get().activeSessionId): Promise<
 export async function selectProject(projectId: string): Promise<void> {
   set({ activeProjectId: projectId });
   await refreshSessions(projectId);
-  const latest = get().sessions[projectId]?.find((s) => s.messageCount > 0);
+  const latest = get().sessions[projectId]?.find((s) => s.messageCount > 0 || s.taskCount > 0);
   if (latest) await openSession(latest.id);
   // A fresh, empty chat (dropped again on quit if nothing is sent).
   else if (get().projects.find((p) => p.id === projectId)?.exists) await newChat(projectId);
   else set({ activeSessionId: null, detail: null });
+}
+
+export async function selectGeneral(): Promise<void> {
+  set({ activeProjectId: null });
+  await refreshSessions(null);
+  const latest = get().sessions[GENERAL_SESSIONS]?.find((s) => s.messageCount > 0 || s.taskCount > 0);
+  if (latest) await openSession(latest.id);
+  else await newChat(null);
 }
 
 export async function openFolder(): Promise<void> {
@@ -175,11 +185,11 @@ export async function openFolder(): Promise<void> {
 
 export async function openSession(sessionId: string): Promise<void> {
   const detail = await api.call('sessions.get', sessionId);
-  set({ activeSessionId: sessionId, activeProjectId: detail.session.projectId ?? get().activeProjectId, detail });
+  set((s) => ({ activeSessionId: sessionId, activeProjectId: detail.session.projectId, detail,
+    running: { ...s.running, [sessionId]: detail.running } }));
 }
 
-export async function newChat(projectId = get().activeProjectId): Promise<void> {
-  if (!projectId) return;
+export async function newChat(projectId: string | null = get().activeProjectId): Promise<void> {
   const current = get().detail;
   const model = current?.session.model ?? null;
   const detail = await api.call('sessions.create', projectId, model);
@@ -189,25 +199,25 @@ export async function newChat(projectId = get().activeProjectId): Promise<void> 
 export async function renameSession(sessionId: string, title: string): Promise<void> {
   const detail = await api.call('sessions.rename', sessionId, title);
   if (get().activeSessionId === sessionId) set({ detail });
-  if (detail.session.projectId) await refreshSessions(detail.session.projectId);
+  await refreshSessions(detail.session.projectId);
 }
 
 /** Deletes a chat; if it was open, moves to the most recent remaining one (or a fresh chat). */
 export async function deleteSession(sessionId: string): Promise<void> {
-  const projectId = Object.entries(get().sessions).find(([, list]) => list.some((s) => s.id === sessionId))?.[0] ?? get().activeProjectId;
+  const key = Object.entries(get().sessions).find(([, list]) => list.some((s) => s.id === sessionId))?.[0];
+  const projectId = key === GENERAL_SESSIONS ? null : key ?? get().activeProjectId;
   await api.call('sessions.remove', sessionId);
   set((s) => ({ approvals: s.approvals.filter((a) => a.sessionId !== sessionId) }));
-  if (!projectId) return;
   await refreshSessions(projectId);
   if (get().activeSessionId !== sessionId) return;
-  const next = get().sessions[projectId]?.find((s) => s.messageCount > 0);
+  const next = get().sessions[projectId ?? GENERAL_SESSIONS]?.find((s) => s.messageCount > 0 || s.taskCount > 0);
   if (next) await openSession(next.id);
   else await newChat(projectId);
 }
 
 export function adoptDetail(detail: SessionDetail): void {
-  set({ activeSessionId: detail.session.id, detail });
-  if (detail.session.projectId) void refreshSessions(detail.session.projectId);
+  set({ activeSessionId: detail.session.id, activeProjectId: detail.session.projectId, detail });
+  void refreshSessions(detail.session.projectId);
 }
 
 // ---------- chat ----------
@@ -218,12 +228,12 @@ export async function sendMessage(text: string): Promise<boolean> {
   let { activeSessionId: sessionId } = get();
   const { ui, activeProjectId } = get();
   if (!sessionId) {
-    if (!activeProjectId) return false;
     await newChat(activeProjectId);
     sessionId = get().activeSessionId;
   }
   if (!sessionId) return false;
   const id = sessionId;
+  toolFlushEpoch.set(id, (toolFlushEpoch.get(id) ?? 0) + 1);
   set((s) => ({
     running: { ...s.running, [id]: true },
     live: { ...s.live, [id]: emptyLive() },
@@ -258,7 +268,7 @@ export async function sendMessage(text: string): Promise<boolean> {
   );
   set({ draftAttachments: [] });
   try {
-    await api.call('chat.send', id, text, { mode: ui.mode, tools: ui.tools }, attachments);
+    await api.call('chat.send', id, text, { mode: ui.mode, tools: ui.tools, task: { limits: ui.taskLimits, criteria: ui.taskCriteria } }, attachments);
     return true;
   } catch (err) {
     set((s) => ({ running: { ...s.running, [id]: false }, draftAttachments: [...attachments, ...s.draftAttachments] }));
@@ -290,6 +300,8 @@ function patchLive(sessionId: string, fn: (live: LiveTurn) => LiveTurn): void {
   set((s) => ({ live: { ...s.live, [sessionId]: fn(s.live[sessionId] ?? emptyLive()) } }));
 }
 
+const toolFlushEpoch = new Map<string, number>();
+
 function onChatEvent({ sessionId, event }: MainEvents['chat:event']): void {
   const e: ChatEventPayload = event;
   switch (e.type) {
@@ -304,10 +316,24 @@ function onChatEvent({ sessionId, event }: MainEvents['chat:event']): void {
       // block at tool_start, so nothing is reset here — new deltas may already be arriving.)
       if (e.step > 1) void refreshDetail(sessionId);
       break;
-    case 'tool_start':
+    case 'tool_start': {
       // The assistant message that made this call is saved before the tool runs.
-      void refreshDetail(sessionId).then(() => patchLive(sessionId, (l) => ({ ...l, text: '', reasoning: '' })));
+      const snap = get().live[sessionId];
+      const snapText = snap?.text ?? '';
+      const snapReasoning = snap?.reasoning ?? '';
+      const epoch = toolFlushEpoch.get(sessionId) ?? 0;
+      void refreshDetail(sessionId).then(() => {
+        if ((toolFlushEpoch.get(sessionId) ?? 0) !== epoch) return;
+        toolFlushEpoch.set(sessionId, epoch + 1);
+        if (!snapText && !snapReasoning) return;
+        patchLive(sessionId, (l) => ({
+          ...l,
+          text: snapText && l.text.startsWith(snapText) ? l.text.slice(snapText.length) : l.text,
+          reasoning: snapReasoning && l.reasoning.startsWith(snapReasoning) ? l.reasoning.slice(snapReasoning.length) : l.reasoning,
+        }));
+      });
       break;
+    }
     case 'tool_end':
       patchLive(sessionId, (l) => ({ ...l, results: { ...l.results, [e.call.id]: e.result } }));
       break;
@@ -365,14 +391,18 @@ export function subscribe(): () => void {
         approvals: s.approvals.filter((a) => a.sessionId !== sessionId),
       }));
       await refreshDetail(sessionId);
-      set((s) => ({ live: { ...s.live, [sessionId]: emptyLive() } }));
-      const projectId = get().detail?.session.projectId ?? get().activeProjectId;
-      if (projectId) void refreshSessions(projectId);
+      if (!get().running[sessionId]) {
+        toolFlushEpoch.set(sessionId, (toolFlushEpoch.get(sessionId) ?? 0) + 1);
+        set((s) => ({ live: { ...s.live, [sessionId]: emptyLive() } }));
+      }
+      const key = Object.entries(get().sessions).find(([, list]) => list.some((s) => s.id === sessionId))?.[0];
+      if (key) void refreshSessions(key === GENERAL_SESSIONS ? null : key);
+      else if (get().activeSessionId === sessionId) void refreshSessions(get().activeProjectId);
     }),
     api.on('session:updated', ({ sessionId }) => {
       void refreshDetail(sessionId);
       const projectId = get().activeProjectId;
-      if (projectId) void refreshSessions(projectId);
+      void refreshSessions(projectId);
     }),
   ];
   return () => offs.forEach((off) => off());

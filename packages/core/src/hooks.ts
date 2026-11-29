@@ -1,6 +1,8 @@
 import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { runCommand } from '@khalid-agent/tools';
 import type { HookEvent, ResolvedHook } from './extensions.js';
+import type { TaskExecution } from './tasks.js';
 
 /**
  * Hooks: user-configured shell commands run on agent events.
@@ -48,7 +50,7 @@ function matches(hook: ResolvedHook, tool: string | undefined): boolean {
 }
 
 /** Runs every trusted hook for `payload.event` (in order) and returns what each did. */
-export async function runHooks(hooks: ResolvedHook[], payload: HookPayload, signal: AbortSignal): Promise<HookRun[]> {
+export async function runHooks(hooks: ResolvedHook[], payload: HookPayload, signal: AbortSignal, execution?: TaskExecution, replayPrompt = false): Promise<HookRun[]> {
   const selected = hooks.filter((h) => h.trusted && h.event === payload.event && matches(h, payload.tool));
   const runs: HookRun[] = [];
   const path = typeof payload.input?.path === 'string' ? resolve(payload.projectDir, payload.input.path) : '';
@@ -60,8 +62,27 @@ export async function runHooks(hooks: ResolvedHook[], payload: HookPayload, sign
     KA_SESSION_ID: payload.sessionId,
     KA_PROJECT_DIR: payload.projectDir,
   };
-  for (const h of selected) {
+  for (const [index, h] of selected.entries()) {
     if (signal.aborted) break;
+    if (replayPrompt && payload.event === 'UserPromptSubmit' && execution) {
+      const previous = execution.promptHook(payload.sessionId, h.fingerprint, index);
+      if (previous && previous.status !== 'not_applied') {
+        const meta = previous.result?.meta;
+        if (!meta || !('exitCode' in meta)) throw new Error('The interrupted prompt hook result is unavailable. Cancel this task after reviewing the hook and start a new one.');
+        runs.push({ event: payload.event, command: h.hook.command, exitCode: meta.exitCode as number | null,
+          blocking: meta.exitCode === 2, output: previous.result?.output ?? '', timedOut: Boolean(meta.timedOut) });
+        continue;
+      }
+    }
+    if (execution?.repeatedHook(h.fingerprint, index, payload as unknown as Record<string, unknown>) &&
+      !(await execution.approveRepeatedHook(payload.event, h.hook.command))) {
+      runs.push({ event: payload.event, command: h.hook.command, exitCode: 2, blocking: true,
+        output: 'The user did not approve repeating this previously completed hook.', timedOut: false });
+      continue;
+    }
+    const action = execution?.begin({ sessionId: payload.sessionId, callId: randomUUID(), tool: `hook:${payload.event}`,
+      input: { command: h.hook.command, payload, fingerprint: h.fingerprint, index }, risk: 'execute', kind: 'hook' });
+    try {
     const result = await runCommand(h.hook.command, {
       cwd: payload.projectDir,
       timeoutMs: (h.hook.timeout ?? DEFAULT_TIMEOUT_S) * 1000,
@@ -69,6 +90,8 @@ export async function runHooks(hooks: ResolvedHook[], payload: HookPayload, sign
       env,
       input: JSON.stringify(payload),
     });
+    if (action) execution!.finish(action, { output: result.output.trim().slice(0, 4000), isError: result.exitCode !== 0,
+      meta: { exitCode: result.exitCode, timedOut: result.timedOut } }, result.timedOut || result.aborted);
     runs.push({
       event: payload.event,
       command: h.hook.command,
@@ -77,6 +100,10 @@ export async function runHooks(hooks: ResolvedHook[], payload: HookPayload, sign
       output: result.output.trim().slice(0, 4000),
       timedOut: result.timedOut,
     });
+    } catch (err) {
+      if (action) execution!.finish(action, { output: err instanceof Error ? err.message : String(err), isError: true }, signal.aborted);
+      throw err;
+    }
   }
   return runs;
 }

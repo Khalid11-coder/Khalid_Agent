@@ -1,4 +1,6 @@
 export { KhalidAgent, normalizeProjectPath, type KhalidAgentOptions } from './agent.js';
+export { inspectWorktree, createWorktree, type WorktreePlan, type WorktreeResult } from './worktrees.js';
+export { TaskService, TaskExecution, TaskLimitError, DEFAULT_TASK_LIMITS, validateTaskLimits, type TaskStartOptions } from './tasks.js';
 export {
   Conversation,
   DEFAULT_MAX_STEPS,
@@ -59,6 +61,9 @@ export {
   COMPACT_THRESHOLD,
   DEFAULT_CONTEXT_WINDOW,
   KEEP_RATIO,
+  MAX_EFFECTIVE_CONTEXT_WINDOW,
+  MAX_OLD_TOOL_CHARS,
+  RECENT_FULL_TOOL_RESULTS,
   chooseCut,
   contextBudget,
   cutPoints,
@@ -68,8 +73,10 @@ export {
   isUsableSummary,
   messagesTokens,
   modelBaseName,
+  pruneVisibleMessages,
   renderTranscript,
   type ContextBudget,
+  type PruneOptions,
 } from './context.js';
 export {
   ExtensionsService,
@@ -103,3 +110,19 @@ export {
   splitUserContent,
   type MessageAttachments,
 } from './attachments.js';
+export {
+  LoopGuard,
+  actionFingerprint,
+  classifyShellCommandKind,
+  classifyToolError,
+  contentHash,
+  errorFingerprint,
+  normalizeErrorText,
+  stableJson,
+  type ErrorCategory,
+  type LoopGuardAllowDecision,
+  type LoopGuardBlockDecision,
+  type LoopGuardOptions,
+  type LoopGuardPreCheck,
+  type StepToolOutcome,
+} from './loop-guard.js';

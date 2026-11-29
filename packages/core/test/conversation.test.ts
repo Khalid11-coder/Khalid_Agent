@@ -103,12 +103,13 @@ describe('Conversation', () => {
     expect(Conversation.resume(agent, convo.id).model().ref).toBe('mock/mock-reasoner');
   });
 
-  it('rolls back the user message when the request fails, and forgets empty sessions', async () => {
+  it('rolls back the user message but keeps the failed task available for recovery', async () => {
     const convo = agent.startConversation({ cwd: projectDir, model: 'mock/does-not-exist' });
     await expect(convo.send('hello')).rejects.toThrow(/not found/);
     expect(convo.history()).toHaveLength(0);
     convo.close();
-    expect(agent.store.sessions.get(convo.id)).toBeNull();
+    expect(agent.store.sessions.get(convo.id)).not.toBeNull();
+    expect(agent.tasks.list(convo.id)[0]).toMatchObject({ status: 'failed', goal: 'hello' });
   });
 
   it('forks a conversation', async () => {

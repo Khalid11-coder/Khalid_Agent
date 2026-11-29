@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronDown, ClipboardCopy, FileText, GitBranch, Layers, GitFork, ListTodo, MessageSquare, MoreHorizontal, Paperclip, Sparkles, Square, Trash2, Undo2, Wrench, X } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, ClipboardCopy, Copy, FileText, Folder, FolderOpen, GitBranch, Layers, GitFork, ListTodo, MessageSquare, MoreHorizontal, Paperclip, Sparkles, Square, Trash2, Undo2, Wrench, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PermissionMode, RewindView, SessionNodeView } from '../../../shared/api';
 import { fileToAttachment, formatSize } from '../attachments';
@@ -20,6 +20,7 @@ import {
   useApp,
 } from '../store';
 import { MessageList } from './MessageList';
+import { ExecutionPanel } from './ExecutionPanel';
 import { TodoList } from './ToolCard';
 import { Badge, Button, IconButton, Modal, Segmented, Select, cx, timeAgo } from './ui';
 
@@ -147,7 +148,7 @@ function Header({ onTree }: { onTree: () => void }) {
               {menuItem(<Sparkles size={14} />, t('generateTitle'), async () => {
                 await api.call('sessions.generateTitle', id);
                 await refreshDetail(id);
-                if (detail.session.projectId) await refreshSessions(detail.session.projectId);
+                await refreshSessions(detail.session.projectId);
               })}
               {menuItem(<GitFork size={14} />, t('fork'), async () => adoptDetail(await api.call('sessions.fork', id)))}
               {menuItem(<GitBranch size={14} />, t('tree'), onTree)}
@@ -168,7 +169,7 @@ function Header({ onTree }: { onTree: () => void }) {
                   if (!window.confirm(t('confirmDelete'))) return;
                   await api.call('sessions.remove', id);
                   useApp.setState({ activeSessionId: null, detail: null });
-                  if (detail.session.projectId) await refreshSessions(detail.session.projectId);
+                  await refreshSessions(detail.session.projectId);
                 },
                 true,
               )}
@@ -180,31 +181,104 @@ function Header({ onTree }: { onTree: () => void }) {
   );
 }
 
-/** The session's task list, floating in the top corner on the reading-end side (left in Arabic, right in English). */
-function TasksPanel() {
+/** Shortens long filesystem paths while keeping the root and last two segments readable. */
+function compactPath(fullPath: string): string {
+  const trimmed = fullPath.length > 3 ? fullPath.replace(/[\\/]+$/, '') : fullPath;
+  if (!trimmed || trimmed.length <= 38) return trimmed || fullPath;
+  const sep = trimmed.includes('\\') ? '\\' : '/';
+  const isUnc = trimmed.startsWith('\\\\');
+  const isRootUnix = trimmed.startsWith('/') && !isUnc;
+  const parts = trimmed.split(/[\\/]+/).filter(Boolean);
+  if (parts.length <= 3) return trimmed;
+  const tail = parts.slice(-2).join(sep);
+  if (isUnc) return `\\\\${parts[0]}${sep}…${sep}${tail}`;
+  if (isRootUnix) return `/…/${tail}`;
+  return `${parts[0]}${sep}…${sep}${tail}`;
+}
+
+/** Compact indicator showing the session's active working directory, with copy and reveal-in-explorer actions. */
+function WorkingDirBadge({ cwd }: { cwd: string }) {
+  const t = useT();
+  const [copied, setCopied] = useState(false);
+
+  const copyPath = () => {
+    void attempt(async () => {
+      await navigator.clipboard.writeText(cwd);
+      setCopied(true);
+      toast(t('copied'));
+      setTimeout(() => setCopied(false), 1500);
+    });
+  };
+
+  return (
+    <div
+      className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-line bg-panel px-2 py-1 text-[12px] text-muted shadow-xs"
+      title={`${t('workingDir')}: ${cwd}`}
+    >
+      <Folder size={13} className="shrink-0 text-accent" />
+      <span className="ltr-block min-w-0 truncate font-mono text-[11.5px] text-fg/85" dir="ltr" title={cwd}>
+        {compactPath(cwd)}
+      </span>
+      <span className="ms-0.5 flex shrink-0 items-center gap-0.5 border-s border-line ps-1">
+        <button
+          type="button"
+          onClick={copyPath}
+          title={t('copyPath')}
+          aria-label={t('copyPath')}
+          className="inline-flex size-5 items-center justify-center rounded text-muted transition hover:bg-panel2 hover:text-fg"
+        >
+          {copied ? <Check size={12} className="text-ok" /> : <Copy size={12} />}
+        </button>
+        <button
+          type="button"
+          onClick={() => void attempt(() => api.call('app.openPath', cwd))}
+          title={t('openInExplorer')}
+          aria-label={t('openInExplorer')}
+          className="inline-flex size-5 items-center justify-center rounded text-muted transition hover:bg-panel2 hover:text-fg"
+        >
+          <FolderOpen size={12} />
+        </button>
+      </span>
+    </div>
+  );
+}
+
+/** The session's task list, docked in-flow below the top bar so it never overlaps borders or messages. */
+function TasksPanel({ running }: { running: boolean }) {
   const t = useT();
   const todos = useApp((s) => s.detail?.todos) ?? [];
   const done = todos.filter((x) => x.status === 'completed').length;
-  const allDone = todos.length > 0 && done === todos.length;
-  const [open, setOpen] = useState(!allDone);
-  // Folds itself away once everything is done, and opens again when new work arrives.
-  useEffect(() => setOpen(!allDone), [allDone]);
+  const allDone = todos.length > 0 && todos.every((x) => x.status === 'completed' || x.status === 'blocked');
+  const active = running && !allDone;
+  const [open, setOpen] = useState(active);
+
+  // Auto-open while actively working on incomplete tasks; auto-close once execution ends or all tasks finish.
+  useEffect(() => {
+    setOpen(active);
+  }, [active]);
+
   if (todos.length === 0) return null;
+
   return (
-    <div className="absolute end-5 top-[4.25rem] z-10 flex max-h-[45%] w-72 max-w-[calc(100%-2.5rem)] flex-col rounded-xl border border-line bg-panel/95 shadow-lg backdrop-blur">
-      <button type="button" onClick={() => setOpen(!open)} className="flex shrink-0 items-center gap-2 px-3.5 py-2.5 text-[12.5px] font-medium text-muted hover:text-fg">
-        <ListTodo size={14} />
-        <span className="flex-1 text-start">
-          {t('todos')} · {done}/{todos.length}
+    <section className="relative z-20 shrink-0 border-b border-line bg-panel/95">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-2 px-5 py-1.5 text-start text-[12.5px] font-medium text-muted transition hover:bg-panel2/50 hover:text-fg"
+      >
+        <ListTodo size={14} className={cx('shrink-0', allDone ? 'text-ok' : active ? 'text-accent' : 'text-muted')} />
+        <span className="min-w-0 flex-1 truncate">
+          {t('todos')} · <span dir="ltr">{done}/{todos.length}</span>
         </span>
-        <ChevronDown size={14} className={cx('transition', !open && 'rotate-180')} />
+        <ChevronDown size={14} className={cx('shrink-0 transition', open && 'rotate-180')} />
       </button>
       {open && (
-        <div className="min-h-0 overflow-y-auto border-t border-line px-3.5 py-2.5">
+        <div className="max-h-[35vh] overflow-y-auto border-t border-line/70 bg-panel2/30 px-5 py-2.5">
           <TodoList todos={todos} />
         </div>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -482,7 +556,8 @@ export function ChatView() {
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <Header onTree={() => setTreeOpen(true)} />
-      <TasksPanel />
+      <ExecutionPanel />
+      <TasksPanel running={running} />
       {empty ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 px-8 text-center">
           <div className="mb-2 flex size-12 items-center justify-center rounded-2xl bg-accent-soft text-accent">
@@ -490,7 +565,8 @@ export function ChatView() {
           </div>
           <h2 className="text-[19px] font-semibold">{t('emptyChat')}</h2>
           <p className="max-w-md text-muted">{t('emptyChatHint')}</p>
-          <p className="ltr-block mt-1 font-mono text-[12px] text-muted/80">{detail.cwd}</p>
+          {detail.session.projectId === null && <p className="max-w-md text-muted">{useApp.getState().ui.language === 'ar' ? 'بدون مشروع — تستخدم المحادثات العامة مجلد العمل المشترك التالي عند التعامل مع الملفات.' : 'No project — general chats use this shared working folder for files.'}</p>}
+          <p className="ltr-block mt-1 font-mono text-[12px] text-muted/80" dir="ltr">{detail.cwd}</p>
         </div>
       ) : (
         <MessageList
@@ -504,13 +580,14 @@ export function ChatView() {
           onRewind={setRewindSeq}
         />
       )}
-      {!running && detail.turns.length > 0 && (
-        <div className="mx-auto mb-1.5 flex w-full max-w-3xl justify-end px-6">
-          <button type="button" className="flex items-center gap-1 text-[12px] text-muted hover:text-fg" onClick={() => setRewindSeq(detail.turns.at(-1)!.seq)}>
+      <div className="mx-auto mb-1.5 flex w-full max-w-3xl items-center justify-between gap-3 px-6 pt-1">
+        <WorkingDirBadge cwd={detail.cwd} />
+        {!running && detail.turns.length > 0 && (
+          <button type="button" className="flex shrink-0 items-center gap-1 text-[12px] text-muted hover:text-fg" onClick={() => setRewindSeq(detail.turns.at(-1)!.seq)}>
             <Undo2 size={12} /> {t('undoLast')}
           </button>
-        </div>
-      )}
+        )}
+      </div>
       <Composer />
       {rewindSeq !== null && <RewindDialog seq={rewindSeq} onClose={() => setRewindSeq(null)} />}
       {treeOpen && <TreeDialog onClose={() => setTreeOpen(false)} />}

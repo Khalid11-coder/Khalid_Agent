@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -11,6 +11,7 @@ import {
   readFileTool,
   runCommandTool,
   todoWriteTool,
+  translatePowerShellChain,
   validateArgs,
   writeFileTool,
   type ToolContext,
@@ -98,6 +99,28 @@ describe('write_file / edit_file', () => {
   it('refuses to write outside the project folder', async () => {
     await expect(writeFileTool.run({ path: join(root, '..', 'escape.txt'), content: 'x' }, ctx)).rejects.toThrow(/outside the project/);
   });
+
+  it('skips rewriting identical content in write_file and handles mixed CRLF/LF in edit_file', async () => {
+    const unchangedAbs = file('same.txt', 'alpha\nbeta\n');
+    const past = new Date(Date.now() - 60_000);
+    utimesSync(unchangedAbs, past, past);
+    const beforeMtime = statSync(unchangedAbs).mtimeMs;
+    await readFileTool.run({ path: 'same.txt' }, ctx);
+    let beforeWriteCalls = 0;
+    const sameRes = await writeFileTool.run(
+      { path: 'same.txt', content: 'alpha\nbeta\n' },
+      { ...ctx, beforeWrite: () => { beforeWriteCalls++; } },
+    );
+    expect(sameRes.output).toBe('Updated same.txt (+0 −0 lines)');
+    expect(beforeWriteCalls).toBe(0);
+    expect(statSync(unchangedAbs).mtimeMs).toBe(beforeMtime);
+
+    const mixedAbs = file('mixed.txt', 'header\r\nline1\nline2\n');
+    await readFileTool.run({ path: 'mixed.txt' }, ctx);
+    const editRes = await editFileTool.run({ path: 'mixed.txt', old_string: 'line1\nline2', new_string: 'line1\nupdated' }, ctx);
+    expect(editRes.output).toContain('Updated lines');
+    expect(readFileSync(mixedAbs, 'utf8')).toBe('header\r\nline1\nupdated\n');
+  });
 });
 
 describe('list_dir / glob / grep', () => {
@@ -147,7 +170,54 @@ describe('run_command', () => {
     expect(native.output).toContain('Exit code: 7');
     const comment = await runCommandTool.run({ command: 'echo ok # trailing comment' }, ctx);
     expect(comment.output).toContain('Exit code: 0');
+
+    // Chained && in PowerShell 5.1 is seamlessly translated so bash-style compound commands do not crash
+    const chained = await runCommandTool.run({ command: 'echo first && echo second' }, ctx);
+    expect(chained.output).toContain('first');
+    expect(chained.output).toContain('second');
+    expect(chained.isError).toBe(false);
+
+    // A succeeding cmdlet or `|| fallback` after a failing native command must report exit code 0 (not stale $LASTEXITCODE)
+    if (process.platform === 'win32') {
+      const recovered = await runCommandTool.run({ command: 'node -e "process.exit(2)" || echo recovered' }, ctx);
+      expect(recovered.output).toContain('recovered');
+      expect(recovered.output).toContain('Exit code: 0');
+      expect(recovered.isError).toBe(false);
+
+      const cmdletAfterFail = await runCommandTool.run({ command: 'node -e "process.exit(2)"; Write-Output "done-ok"' }, ctx);
+      expect(cmdletAfterFail.output).toContain('done-ok');
+      expect(cmdletAfterFail.output).toContain('Exit code: 0');
+      expect(cmdletAfterFail.isError).toBe(false);
+
+      // Mixed `||` + `&&` chains must follow left-to-right short-circuit semantics instead of nesting `&&` inside `||`
+      const okThenAnd = await runCommandTool.run({ command: 'echo started || echo skipped && echo after' }, ctx);
+      expect(okThenAnd.output).toContain('started');
+      expect(okThenAnd.output).not.toContain('skipped');
+      expect(okThenAnd.output).toContain('after');
+      expect(okThenAnd.isError).toBe(false);
+
+      const failThenOrThenAnd = await runCommandTool.run({ command: 'node -e "process.exit(3)" || echo healed && echo final' }, ctx);
+      expect(failThenOrThenAnd.output).toContain('healed');
+      expect(failThenOrThenAnd.output).toContain('final');
+      expect(failThenOrThenAnd.isError).toBe(false);
+
+      const failThenAndThenOr = await runCommandTool.run({ command: 'node -e "process.exit(4)" && echo skipped || echo rescued' }, ctx);
+      expect(failThenAndThenOr.output).not.toContain('skipped');
+      expect(failThenAndThenOr.output).toContain('rescued');
+      expect(failThenAndThenOr.isError).toBe(false);
+    }
   }, 30_000);
+
+  it('translates bash-style && and || chains into valid PowerShell statements without mangling quotes', () => {
+    expect(translatePowerShellChain('cd sub && npm test')).toBe('cd sub ; if ($?) {  npm test }');
+    expect(translatePowerShellChain('echo "foo && bar" && npm test')).toBe('echo "foo && bar" ; if ($?) {  npm test }');
+    expect(translatePowerShellChain('npm test || echo fallback')).toBe('npm test ; if (-not $?) {  echo fallback }');
+    expect(translatePowerShellChain('echo "a `"&&`" b" && npm test')).toBe('echo "a `"&&`" b" ; if ($?) {  npm test }');
+    expect(translatePowerShellChain('echo "a ""&&"" b" && npm test')).toBe('echo "a ""&&"" b" ; if ($?) {  npm test }');
+    expect(translatePowerShellChain('node -e "console.log(\\"a && b\\")" && npm test')).toBe('node -e "console.log(\\"a && b\\")" ; if ($?) {  npm test }');
+    expect(translatePowerShellChain('cd "C:\\dir\\" && npm test')).toBe('cd "C:\\dir\\" ; if ($?) {  npm test }');
+    expect(translatePowerShellChain('echo "" && npm test')).toBe('echo "" ; if ($?) {  npm test }');
+  });
 
   it('kills commands on timeout and abort', async () => {
     const sleep = process.platform === 'win32' ? 'Start-Sleep -Seconds 20' : 'sleep 20';

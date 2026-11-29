@@ -119,10 +119,22 @@ html[lang='ar'] body {
 .md li + li {
   margin-top: 0.2em;
 }
+.md p,
+.md li,
 .md h1,
 .md h2,
 .md h3,
-.md h4 {
+.md h4,
+.md h5,
+.md h6 {
+  unicode-bidi: isolate;
+}
+.md h1,
+.md h2,
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
   font-weight: 650;
   margin: 1em 0 0.4em;
   line-height: 1.35;
@@ -158,6 +170,7 @@ html[lang='ar'] body {
 }
 .md pre {
   direction: ltr;
+  unicode-bidi: isolate;
   text-align: left;
   background: #0b0e14;
   border: 1px solid var(--ka-line);
@@ -171,6 +184,8 @@ html[lang='ar'] body {
   font-size: 12.5px;
   line-height: 1.6;
   background: transparent;
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 .md table {
   border-collapse: collapse;

@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { APP_VERSION, type JsonSchema } from '@khalid-agent/shared';
 import { ToolError, defineTool, type Tool } from '@khalid-agent/tools';
 import type { McpServerConfig, ResolvedMcpServer } from './extensions.js';
@@ -26,6 +28,7 @@ interface Connection {
   server: ResolvedMcpServer;
   client: Client;
   tools: McpToolInfo[];
+  evict: () => void;
 }
 
 export interface McpServerStatus {
@@ -41,7 +44,10 @@ const safe = (s: string) => s.replace(/[^A-Za-z0-9_-]/g, '_');
 
 /** Tool names must match ^[a-zA-Z0-9_-]{1,64}$ for most providers. */
 export function mcpToolName(server: string, tool: string): string {
-  return `mcp__${safe(server)}__${safe(tool)}`.slice(0, 64);
+  const full = `mcp__${safe(server)}__${safe(tool)}`;
+  if (full.length <= 64) return full;
+  const hash = createHash('sha256').update(`${server}\0${tool}`).digest('hex').slice(0, 8);
+  return `${full.slice(0, 55)}_${hash}`;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
@@ -91,18 +97,28 @@ export class McpManager {
     if (!pending) {
       pending = (async () => {
         const client = new Client({ name: 'khalid-agent', version: APP_VERSION });
-        await withTimeout(client.connect(transportFor(server.config)), CONNECT_TIMEOUT_MS, `Connecting to MCP server "${server.name}"`);
-        const tools: McpToolInfo[] = [];
-        let cursor: string | undefined;
-        do {
-          const page = await client.listTools(cursor ? { cursor } : {});
-          tools.push(...(page.tools as McpToolInfo[]));
-          cursor = page.nextCursor;
-        } while (cursor);
-        return { server, client, tools };
+        const evict = () => {
+          if (this.connections.get(server.fingerprint) === pending) {
+            this.connections.delete(server.fingerprint);
+          }
+        };
+        client.onclose = evict;
+        try {
+          await withTimeout(client.connect(transportFor(server.config)), CONNECT_TIMEOUT_MS, `Connecting to MCP server "${server.name}"`);
+          const tools: McpToolInfo[] = [];
+          let cursor: string | undefined;
+          do {
+            const page = await client.listTools(cursor ? { cursor } : {});
+            tools.push(...(page.tools as McpToolInfo[]));
+            cursor = page.nextCursor;
+          } while (cursor);
+          return { server, client, tools, evict };
+        } catch (err) {
+          evict();
+          await client.close().catch(() => {});
+          throw err;
+        }
       })();
-      // A failed connection is retried next time instead of being cached forever.
-      pending.catch(() => this.connections.delete(server.fingerprint));
       this.connections.set(server.fingerprint, pending);
     }
     return pending;
@@ -125,6 +141,11 @@ export class McpManager {
           const result = await conn.client.callTool({ name: info.name, arguments: input }, undefined, { signal: ctx.signal, timeout: CALL_TIMEOUT_MS });
           return { output: contentToText(result as { content?: unknown[] }), isError: Boolean(result.isError), meta: { mcpServer: conn.server.name } };
         } catch (err) {
+          const transportBroken = !ctx.signal?.aborted && (!(err instanceof McpError) || err.code === ErrorCode.ConnectionClosed);
+          if (transportBroken) {
+            conn.evict();
+            void conn.client.close().catch(() => {});
+          }
           throw new ToolError(`MCP server "${conn.server.name}" failed: ${err instanceof Error ? err.message : String(err)}`);
         }
       },

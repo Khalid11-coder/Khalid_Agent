@@ -22,7 +22,7 @@ export function sessionTree(store: Store, sessionId: string): SessionNode {
 
   const summary = (id: string): SessionSummary => {
     const s = store.sessions.get(id)!;
-    return { ...s, messageCount: store.messages.count(id) };
+    return { ...s, messageCount: store.messages.count(id), taskCount: store.tasks.list(id).length };
   };
   const turnAt = (parentId: string, seq: number | null): number | null => {
     if (seq === null) return null;

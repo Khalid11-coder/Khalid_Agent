@@ -29,6 +29,13 @@ describe('splitCommand', () => {
 });
 
 describe('PermissionPolicy', () => {
+  it.each([
+    'git status > ../outside.txt', 'git status 2>&1', 'git status $(whoami)',
+    'git status (whoami)', 'git status $env:EXTRA', 'git status %EXTRA%',
+    'git status { Get-Content secret }', 'git status "unterminated',
+  ])('does not authorize shell syntax through a command prefix: %s', (command) => {
+    expect(policy({ allow: ['run_command(git status*)'] }).evaluate(runCommandTool, cmd(command)).action).toBe('default');
+  });
   it('allows commands only when every part of a chain matches', () => {
     const p = policy({ allow: ['run_command(npm test*)', 'run_command(git status)'] });
     expect(p.evaluate(runCommandTool, cmd('npm test -- --watch=false'))).toMatchObject({ action: 'allow', rule: 'run_command(npm test*)' });
@@ -64,6 +71,10 @@ describe('PermissionPolicy', () => {
 });
 
 describe('suggestRules', () => {
+  it('does not suggest broad interpreter or redirect permissions', () => {
+    expect(suggestRules(runCommandTool, cmd('node -e "doSomething()"'), root)).toEqual([]);
+    expect(suggestRules(runCommandTool, cmd('git status > out.txt'), root)).toEqual([]);
+  });
   it('suggests command prefixes and top-level folders', () => {
     expect(suggestRules(runCommandTool, cmd('npm run build -- --prod'), root)).toEqual(['run_command(npm run*)']);
     expect(suggestRules(runCommandTool, cmd('git status && git diff --stat'), root)).toEqual(['run_command(git status*)', 'run_command(git diff*)']);

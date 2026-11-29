@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Conversation, type AgentEvent, type ApprovalDecision, type ApprovalRequest, type KhalidAgent, type TurnResult } from '@khalid-agent/core';
+import { Conversation, type AgentEvent, type ApprovalDecision, type ApprovalRequest, type KhalidAgent, type TurnResult, type SendOptions, type TaskStartOptions } from '@khalid-agent/core';
 import type { Attachment } from '@khalid-agent/shared';
 import { builtinTools } from '@khalid-agent/tools';
 import type { ApprovalAnswer, ApprovalPrompt, ChatEventPayload, MainEvents, PermissionMode, TurnSummary } from '../shared/api.js';
@@ -72,22 +72,27 @@ export class ChatManager {
   }
 
   /** Starts a turn and returns at once; progress arrives as chat:event, the end as chat:done. */
-  send(sessionId: string, text: string, options: { mode: PermissionMode; tools: boolean }, attachments: Attachment[] = []): void {
+  send(sessionId: string, text: string, options: { mode: PermissionMode; tools: boolean; task?: TaskStartOptions }, attachments: Attachment[] = []): void {
+    this.launch(sessionId, (convo, callbacks) => convo.send(text, { ...callbacks, tools: options.tools ? builtinTools() : [], mode: options.mode, attachments, task: options.task }));
+  }
+
+  resumeTask(taskId: string): void {
+    const task = this.agent.store.tasks.require(taskId);
+    this.launch(task.sessionId, (convo, callbacks) => this.agent.tasks.resume(taskId, callbacks, convo));
+  }
+
+  private launch(sessionId: string, run: (convo: Conversation, callbacks: Pick<SendOptions, 'signal' | 'onEvent' | 'approve'>) => Promise<TurnResult>): void {
     if (this.running.has(sessionId)) throw new Error('This session is already working. Stop it first.');
     const convo = this.get(sessionId);
     convo.model(); // fail fast (no model configured) before going async
     const controller = new AbortController();
     this.running.set(sessionId, controller);
 
-    void convo
-      .send(text, {
+    void Promise.resolve().then(() => run(convo, {
         signal: controller.signal,
-        tools: options.tools ? builtinTools() : [],
-        mode: options.mode,
-        attachments,
         onEvent: (event) => this.emit('chat:event', { sessionId, event: toPayload(event) }),
         approve: (request) => this.ask(sessionId, request),
-      })
+      }))
       .then(
         (result) => this.emit('chat:done', { sessionId, result: summarize(result) }),
         (err: unknown) => this.emit('chat:done', { sessionId, error: err instanceof Error ? err.message : String(err) }),

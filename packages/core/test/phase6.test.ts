@@ -254,7 +254,7 @@ describe('skills', () => {
     const convo = agent.startConversation({ cwd: projectDir, model: 'mock/mock-chat' });
     const turn = await convo.send('/greet Khalid', { tools });
     expect(turn.message.content).toBe('Echo: # Greet someone\nSay hello to Khalid in Arabic.');
-    expect(convo.history()[0]!.meta).toEqual({ skill: 'greet', input: '/greet Khalid' });
+    expect(convo.history()[0]!.meta).toMatchObject({ skill: 'greet', input: '/greet Khalid', taskId: expect.any(String) });
     expect(systemOf(chatBodies().at(-1))).toContain('- review: Review code our way');
 
     const tooled = agent.startConversation({ cwd: projectDir });

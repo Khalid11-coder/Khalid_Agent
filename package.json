@@ -1,6 +1,6 @@
 {
   "name": "khalid-agent",
-  "version": "0.2.3",
+  "version": "0.2.5",
   "private": true,
   "description": "Khalid_Agent — a local, provider-agnostic AI coding agent platform (desktop + CLI).",
   "type": "module",

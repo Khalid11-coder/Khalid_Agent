@@ -1,16 +1,20 @@
 import { APP_VERSION, type AssistantMessage, type ChatMessage, type ChatRequest, type FinishReason, type StreamEvent, type Usage } from '@khalid-agent/shared';
 import { MessageAccumulator } from './accumulator.js';
-import { ProviderError, errorFromResponse } from './errors.js';
-import { parseSSE } from './sse.js';
+import { ProviderError, RETRYABLE_STATUS, errorFromResponse } from './errors.js';
+import { parseSSE, readBody } from './sse.js';
 import { normalizeBaseUrl } from './url.js';
 import { asRecord, errorMessage, num, sleep, str } from './util.js';
 
 export interface ClientConfig {
   baseUrl: string;
+  /** Stable configured-provider identity; separates credentials at the same endpoint. */
+  providerId?: string;
   apiKey?: string | null;
   headers?: Record<string, string>;
   /** Time allowed for the server to start responding (headers), per attempt. */
   timeoutMs?: number;
+  /** Maximum inactivity while reading a response body. Defaults to timeoutMs. */
+  idleTimeoutMs?: number;
   maxRetries?: number;
   /** Send `stream_options.include_usage`. Turn off for servers that reject unknown fields. */
   streamUsage?: boolean;
@@ -50,15 +54,19 @@ export class OpenAICompatibleClient {
   private readonly apiKey: string | null;
   private readonly headers: Record<string, string>;
   private readonly timeoutMs: number;
+  private readonly idleTimeoutMs: number;
   private readonly maxRetries: number;
   private readonly streamUsage: boolean;
   private readonly fetchImpl: typeof fetch;
+  private readonly providerId: string;
 
   constructor(config: ClientConfig) {
     this.baseUrl = normalizeBaseUrl(config.baseUrl);
+    this.providerId = config.providerId ?? this.baseUrl;
     this.apiKey = config.apiKey ?? null;
     this.headers = config.headers ?? {};
     this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.idleTimeoutMs = config.idleTimeoutMs ?? this.timeoutMs;
     this.maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES;
     this.streamUsage = config.streamUsage ?? true;
     this.fetchImpl = config.fetch ?? globalThis.fetch;
@@ -66,7 +74,7 @@ export class OpenAICompatibleClient {
 
   async listModels(signal?: AbortSignal): Promise<RemoteModel[]> {
     const res = await this.request('GET', '/models', undefined, signal);
-    const body = asRecord(await res.json());
+    const body = asRecord(await this.readJson(res, signal));
     const list: unknown[] = Array.isArray(body.data) ? body.data : Array.isArray(body.models) ? body.models : [];
     return list
       .map(parseRemoteModel)
@@ -85,13 +93,16 @@ export class OpenAICompatibleClient {
   }
 
   /**
-   * Streams a chat completion as normalized events. Always ends with exactly one `finish` event.
+   * Streams a chat completion as normalized events. Successful responses end with one `finish` event;
+   * interrupted or malformed responses throw, so partial tool calls are never executed.
    * If `signal` aborts, the stream ends with `finish: aborted` instead of throwing.
    */
   async *streamChat(req: ChatRequest, signal?: AbortSignal): AsyncGenerator<StreamEvent> {
+    const scope = JSON.stringify([this.providerId, this.baseUrl, req.model]);
+    const scoped = (event: StreamEvent): StreamEvent => event.type === 'provider_state' ? { ...event, scope } : event;
     let res: Response;
     try {
-      res = await this.request('POST', '/chat/completions', buildBody(req, this.streamUsage), signal);
+      res = await this.request('POST', '/chat/completions', buildBody(req, this.streamUsage, scope), signal);
     } catch (err) {
       if (signal?.aborted) {
         yield { type: 'finish', reason: 'aborted' };
@@ -103,31 +114,39 @@ export class OpenAICompatibleClient {
     let finish: FinishReason | undefined;
     const contentType = res.headers.get('content-type') ?? '';
 
-    // Some servers ignore `stream: true` and answer with a single JSON body.
-    if (contentType.includes('application/json')) {
-      for (const event of eventsFromChunk(await res.json())) {
-        if (event.type === 'finish') finish = event.reason;
-        else yield event;
-      }
-      yield { type: 'finish', reason: finish ?? 'stop' };
-      return;
-    }
-
-    if (!res.body) throw new ProviderError('Provider returned an empty response body');
     try {
-      for await (const sse of parseSSE(res.body)) {
-        if (sse.data === '[DONE]') break;
+      // Some servers ignore `stream: true` and answer with a single JSON body.
+      if (contentType.includes('application/json')) {
+        let sawToolCall = false;
+        for (const event of eventsFromChunk(await this.readJson(res, signal))) {
+          if (event.type === 'finish') finish = event.reason;
+          else {
+            if (event.type === 'tool_call_delta') sawToolCall = true;
+            yield scoped(event);
+          }
+        }
+        if (!finish && sawToolCall) finish = 'tool_calls';
+        if (!finish) throw new ProviderError('Incomplete response: missing finish_reason');
+        yield { type: 'finish', reason: finish };
+        return;
+      }
+
+      if (!res.body) throw new ProviderError('Provider returned an empty response body');
+      let done = false;
+      for await (const sse of parseSSE(res.body, { signal, idleTimeoutMs: this.idleTimeoutMs })) {
+        if (sse.data === '[DONE]') { done = true; break; }
         let chunk: unknown;
         try {
           chunk = JSON.parse(sse.data);
         } catch {
-          continue; // keep-alive or vendor noise
+          throw new ProviderError('Invalid JSON in response stream');
         }
         for (const event of eventsFromChunk(chunk)) {
           if (event.type === 'finish') finish = event.reason;
-          else yield event;
+          else yield scoped(event);
         }
       }
+      if (!finish && !done) throw new ProviderError('Incomplete response: stream ended without a completion marker');
     } catch (err) {
       if (signal?.aborted) {
         yield { type: 'finish', reason: 'aborted' };
@@ -136,6 +155,14 @@ export class OpenAICompatibleClient {
       throw err instanceof ProviderError ? err : new ProviderError(`Stream interrupted: ${errorMessage(err)}`, { cause: err });
     }
     yield { type: 'finish', reason: finish ?? 'stop' };
+  }
+
+  private async readJson(res: Response, signal?: AbortSignal): Promise<unknown> {
+    if (!res.body) throw new ProviderError('Provider returned an empty response body');
+    const decoder = new TextDecoder();
+    let text = '';
+    for await (const chunk of readBody(res.body, { signal, idleTimeoutMs: this.idleTimeoutMs })) text += decoder.decode(chunk, { stream: true });
+    return JSON.parse(text + decoder.decode());
   }
 
   /** Non-incremental convenience wrapper around `streamChat`. */
@@ -192,20 +219,23 @@ function backoffMs(attempt: number, retryAfterMs?: number): number {
   return Math.min(500 * 2 ** attempt, 8_000) + Math.random() * 250;
 }
 
-function toWireMessage(message: ChatMessage): unknown {
+function toWireMessage(message: ChatMessage, scope: string): unknown {
   // Many OpenAI-compatible servers only accept string content: merge text-only parts into one string.
   if (message.role === 'user' && Array.isArray(message.content) && message.content.every((p) => p.type === 'text')) {
     return { role: 'user', content: message.content.map((p) => (p.type === 'text' ? p.text : '')).join('\n\n') };
   }
   if (message.role !== 'assistant') return message;
-  const { reasoning: _reasoning, tool_calls, ...rest } = message;
-  return tool_calls?.length ? { ...rest, tool_calls } : rest;
+  const { reasoning: _reasoning, providerState, tool_calls, ...rest } = message;
+  const fields = providerState?.scope === scope ? continuationFields(providerState.fields) : {};
+  return { ...rest, ...fields, ...(tool_calls?.length ? { tool_calls: tool_calls.map(({ providerState: state, ...call }) => ({
+    ...call, ...(state?.scope === scope && state.fields.extra_content !== undefined ? { extra_content: state.fields.extra_content } : {}),
+  })) } : {}) };
 }
 
-function buildBody(req: ChatRequest, streamUsage: boolean): Record<string, unknown> {
+function buildBody(req: ChatRequest, streamUsage: boolean, scope: string): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model: req.model,
-    messages: req.messages.map(toWireMessage),
+    messages: req.messages.map((message) => toWireMessage(message, scope)),
     stream: true,
   };
   if (streamUsage) body.stream_options = { include_usage: true };
@@ -222,13 +252,27 @@ function buildBody(req: ChatRequest, streamUsage: boolean): Record<string, unkno
 export function eventsFromChunk(raw: unknown): StreamEvent[] {
   const chunk = asRecord(raw);
   if (chunk.error) {
+    if (typeof chunk.error === 'string') throw new ProviderError(`Provider error: ${chunk.error}`);
     const e = asRecord(chunk.error);
-    throw new ProviderError(`Provider error: ${str(e.message) ?? JSON.stringify(chunk.error)}`, { code: str(e.code) });
+    const rawCode = num(e.code);
+    const httpCode = rawCode !== undefined && Number.isInteger(rawCode) && rawCode >= 100 && rawCode < 600 ? rawCode : undefined;
+    const rawStatus = num(e.status) ?? num(e.status_code) ?? httpCode;
+    const status = rawStatus !== undefined && Number.isInteger(rawStatus) ? rawStatus : undefined;
+    const type = str(e.type);
+    const code = str(e.code) ?? type ?? (typeof e.code === 'number' ? String(e.code) : undefined);
+    const retryable = (status !== undefined && (RETRYABLE_STATUS.has(status) || status >= 500)) || type === 'server_error';
+    throw new ProviderError(`Provider error: ${str(e.message) ?? JSON.stringify(chunk.error)}`, { status, code, retryable });
   }
 
   const events: StreamEvent[] = [];
   const choice = asRecord(Array.isArray(chunk.choices) ? chunk.choices[0] : undefined);
   const delta = asRecord(choice.delta ?? choice.message);
+  const continuation = continuationFields(delta);
+  const toolContinuation = (Array.isArray(delta.tool_calls) ? delta.tool_calls : []).flatMap((raw: unknown, position: number) => {
+    const call = asRecord(raw);
+    return call.extra_content !== undefined ? [{ index: typeof call.index === 'number' ? call.index : position, fields: { extra_content: call.extra_content } }] : [];
+  });
+  if (Object.keys(continuation).length || toolContinuation.length) events.push({ type: 'provider_state', message: continuation, toolCalls: toolContinuation });
 
   // DeepSeek / vLLM use `reasoning_content`; OpenRouter uses `reasoning`.
   const reasoning = str(delta.reasoning_content) ?? str(delta.reasoning);
@@ -258,6 +302,10 @@ export function eventsFromChunk(raw: unknown): StreamEvent[] {
   const finish = str(choice.finish_reason);
   if (finish) events.push({ type: 'finish', reason: finish });
   return events;
+}
+
+function continuationFields(value: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(['reasoning_details', 'reasoning_content', 'extra_content'].filter((key) => value[key] !== undefined && value[key] !== null).map((key) => [key, value[key]]));
 }
 
 function parseUsage(raw: unknown): Usage {

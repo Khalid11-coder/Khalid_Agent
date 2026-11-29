@@ -93,8 +93,20 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit();
   });
 
-  app.on('will-quit', () => {
+  let quitting = false;
+  app.on('will-quit', (event) => {
+    if (quitting) return;
     chat?.shutdown();
-    agent?.close();
+    if (!agent) return;
+    event.preventDefault();
+    quitting = true;
+    const target = agent;
+    agent = null;
+    void Promise.race([
+      target.dispose().catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+    ]).finally(() => {
+      app.quit();
+    });
   });
 }

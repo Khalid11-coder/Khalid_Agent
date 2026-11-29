@@ -5,7 +5,7 @@ import type { ApprovalPrompt, CompactionView, SessionDetail, ToolResultView, Tur
 import { splitContent } from '../attachments';
 import { useT } from '../i18n';
 import type { LiveTurn } from '../store';
-import { Markdown } from './Markdown';
+import { Markdown, bidiDir } from './Markdown';
 import { ToolCard } from './ToolCard';
 import { IconButton, Spinner, cx, formatCost, formatTokens } from './ui';
 
@@ -96,7 +96,7 @@ function UserBubble({ message, onBranch, onRewind }: { message: StoredMessage; o
         </div>
       )}
       {typed && (
-        <div className="max-w-[85%] rounded-2xl rounded-se-md bg-accent-soft px-4 py-2.5 whitespace-pre-wrap" dir="auto">
+        <div className="max-w-[85%] rounded-2xl rounded-se-md bg-accent-soft px-4 py-2.5 whitespace-pre-wrap" dir={bidiDir(typed)}>
           {typed}
         </div>
       )}

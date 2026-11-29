@@ -1,11 +1,36 @@
 import { spawn } from 'node:child_process';
+import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
-import { ToolError, defineTool } from './types.js';
+import { assertReadable, canonicalPath, isInside, resolvePath } from './paths.js';
+import { ToolError, defineTool, type ToolContext } from './types.js';
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TIMEOUT_MS = 600_000;
-const HEAD_CHARS = 15_000;
-const TAIL_CHARS = 15_000;
+export const HEAD_CHARS = 6_000;
+export const TAIL_CHARS = 6_000;
+
+/** Collapses runs of >3 consecutive identical non-empty lines (e.g. progress bars or repeated warnings). */
+export function collapseRepeatedLines(text: string): string {
+  const lines = text.split('\n');
+  if (lines.length <= 4) return text;
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    let count = 1;
+    if (line.trim().length > 0) {
+      while (i + count < lines.length && lines[i + count] === line) count++;
+    }
+    if (count > 3) {
+      out.push(line, line, `… [identical line repeated ${count - 2} more times] …`);
+      i += count;
+    } else {
+      for (let k = 0; k < count; k++) out.push(line);
+      i += count;
+    }
+  }
+  return out.join('\n');
+}
 
 export type ShellKind = 'powershell' | 'cmd' | 'posix';
 
@@ -25,9 +50,102 @@ export function detectShell(): ShellInfo {
   return { file, kind: 'posix', label: name.replace(/\.exe$/, '') };
 }
 
-function shellArgs(shell: ShellInfo, command: string): string[] {
+function parsePowerShellChain(
+  command: string,
+  allowBackslashEscapeInDoubleQuotes: boolean,
+): { segments: string[]; operators: Array<'&&' | '||'>; unclosedQuote: boolean } {
+  const segments: string[] = [];
+  const operators: Array<'&&' | '||'> = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    const next = command[i + 1];
+    if (quote === "'") {
+      if (ch === "'" && next === "'") {
+        current += "''";
+        i++;
+        continue;
+      }
+      if (ch === "'") quote = null;
+      current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '`' && next !== undefined) {
+        current += ch + next;
+        i++;
+        continue;
+      }
+      if (allowBackslashEscapeInDoubleQuotes && ch === '\\' && (next === '\\' || next === '"')) {
+        current += ch + next;
+        i++;
+        continue;
+      }
+      if (ch === '"' && next === '"') {
+        current += '""';
+        i++;
+        continue;
+      }
+      if (ch === '"') quote = null;
+      current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '&' && next === '&') {
+      segments.push(current);
+      operators.push('&&');
+      current = '';
+      i++;
+      continue;
+    }
+    if (ch === '|' && next === '|') {
+      segments.push(current);
+      operators.push('||');
+      current = '';
+      i++;
+      continue;
+    }
+    current += ch;
+  }
+  segments.push(current);
+  return { segments, operators, unclosedQuote: quote !== null };
+}
+
+export function translatePowerShellChain(command: string): string {
+  if (!command.includes('&&') && !command.includes('||')) return command;
+  let parsed = parsePowerShellChain(command, true);
+  if (parsed.unclosedQuote) {
+    // If backslash-escaping `\"` left an outer Windows path quote like `"C:\dir\"` unclosed, retry without `\"`.
+    const strict = parsePowerShellChain(command, false);
+    if (!strict.unclosedQuote) parsed = strict;
+  }
+  const { segments, operators } = parsed;
+
+  if (operators.length === 0) return command;
+  if (operators.length === 1) {
+    const cond = operators[0] === '&&' ? '$?' : '-not $?';
+    const tail = segments[1]!;
+    const close = tail.includes('#') || tail.includes('\n') ? '\n}' : ' }';
+    return `${segments[0]!}; if (${cond}) { ${tail}${close}`;
+  }
+
+  let out = `${segments[0]!}\n$__kaChain = $?`;
+  for (let i = 0; i < operators.length; i++) {
+    const cond = operators[i] === '&&' ? '$__kaChain' : '-not $__kaChain';
+    out += `\nif (${cond}) {\n$global:LASTEXITCODE = 0\n${segments[i + 1]!}\n$__kaChain = $?\n}`;
+  }
+  return out;
+}
+
+export function shellArgs(shell: ShellInfo, command: string): string[] {
   switch (shell.kind) {
     case 'powershell':
+      const cmd = shell.label === 'Windows PowerShell 5.1' ? translatePowerShellChain(command) : command;
       // Force UTF-8 so non-ASCII output (e.g. Arabic) survives the pipe.
       return [
         '-NoProfile',
@@ -35,10 +153,11 @@ function shellArgs(shell: ShellInfo, command: string): string[] {
         '-ExecutionPolicy',
         'Bypass',
         '-Command',
-        // -Command collapses a native program's exit code to 0/1; hand the real one back explicitly.
+        // -Command collapses a native program's exit code to 0/1; hand the real one back explicitly
+        // only when the final command/chain actually failed (avoiding stale $LASTEXITCODE after a succeeding cmdlet).
         // (A newline, not ";", so a trailing "# comment" in the command cannot swallow it.)
-        `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${command}\n` +
-          '$__kaOk = $?; if ($LASTEXITCODE) { exit $LASTEXITCODE }; if (-not $__kaOk) { exit 1 }',
+        `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; $global:LASTEXITCODE = 0; $__kaChain = $null; ${cmd}\n` +
+          '$__kaLast = $?; $__kaOk = if ($null -ne $__kaChain) { $__kaChain } else { $__kaLast }; if (-not $__kaOk) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }',
       ];
     case 'cmd':
       return ['/d', '/s', '/c', command];
@@ -68,17 +187,30 @@ class OutputBuffer {
   }
 
   toString(): string {
-    if (!this.dropped) return this.head + this.tail;
-    return `${this.head}\n\n… [${this.dropped} characters omitted] …\n\n${this.tail}`;
+    const combined = !this.dropped
+      ? this.head + this.tail
+      : `${this.head}\n\n… [${this.dropped} characters omitted] …\n\n${this.tail}`;
+    return collapseRepeatedLines(combined);
   }
 }
 
-function killTree(pid: number): void {
+export function killTree(pid: number): void {
   try {
-    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-    else process.kill(-pid, 'SIGKILL');
+    if (process.platform === 'win32') {
+      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      killer.on('error', () => {
+        try { process.kill(pid); } catch { /* already gone */ }
+      });
+      killer.on('exit', (code) => {
+        if (code !== 0) {
+          try { process.kill(pid); } catch { /* already gone */ }
+        }
+      });
+    } else {
+      process.kill(-pid, 'SIGKILL');
+    }
   } catch {
-    // already gone
+    try { process.kill(pid); } catch { /* already gone */ }
   }
 }
 
@@ -146,9 +278,26 @@ export function runCommand(command: string, options: RunCommandOptions): Promise
   });
 }
 
+export async function resolveCommandCwd(ctx: ToolContext, rawCwd?: string): Promise<string> {
+  if (!rawCwd || !rawCwd.trim()) return ctx.cwd;
+  const resolved = resolvePath(ctx, rawCwd);
+  if (!isInside(ctx.root, resolved) || !isInside(await canonicalPath(ctx.root), await canonicalPath(resolved))) {
+    throw new ToolError(`Refusing to run command in ${resolved}: it is outside the project folder (${ctx.root}).`);
+  }
+  await assertReadable(ctx, resolved, 'directory');
+  let st;
+  try {
+    st = await stat(resolved);
+  } catch {
+    throw new ToolError(`Working directory not found: ${rawCwd}`);
+  }
+  if (!st.isDirectory()) throw new ToolError(`Working directory is not a folder: ${rawCwd}`);
+  return resolved;
+}
+
 const SHELL = detectShell();
 
-export const runCommandTool = defineTool<{ command: string; timeout_ms?: number }>({
+export const runCommandTool = defineTool<{ command: string; cwd?: string; timeout_ms?: number }>({
   name: 'run_command',
   description:
     `Run a shell command in the project folder and return its combined stdout/stderr and exit code. ` +
@@ -159,17 +308,19 @@ export const runCommandTool = defineTool<{ command: string; timeout_ms?: number 
     type: 'object',
     properties: {
       command: { type: 'string', description: 'The command to run' },
+      cwd: { type: 'string', description: 'Optional working directory (relative to the project root, or absolute inside the project)' },
       timeout_ms: { type: 'integer', description: `Timeout in milliseconds (max ${MAX_TIMEOUT_MS})` },
     },
     required: ['command'],
   },
   risk: 'execute',
-  summary: (i) => i.command,
+  summary: (i) => (i.cwd ? `[${i.cwd}] ${i.command}` : i.command),
   subject: (i) => ({ kind: 'command', command: i.command }),
   async run(input, ctx) {
     if (!input.command.trim()) throw new ToolError('command is empty');
+    const cwd = await resolveCommandCwd(ctx, input.cwd);
     const timeoutMs = Math.min(Math.max(1000, input.timeout_ms ?? DEFAULT_TIMEOUT_MS), MAX_TIMEOUT_MS);
-    const r = await runCommand(input.command, { cwd: ctx.cwd, timeoutMs, signal: ctx.signal, shell: SHELL });
+    const r = await runCommand(input.command, { cwd, timeoutMs, signal: ctx.signal, shell: SHELL });
     let status = `Exit code: ${r.exitCode ?? 'none'}`;
     if (r.timedOut) status = `Timed out after ${timeoutMs / 1000}s (process killed)`;
     if (r.aborted) status = 'Stopped by the user (process killed)';

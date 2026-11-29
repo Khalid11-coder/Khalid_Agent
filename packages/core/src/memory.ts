@@ -95,6 +95,7 @@ export function memoryTools(mc: MemoryToolContext): Tool[] {
     async run(input) {
       const content = cleanMemory(input.content);
       const projectId = input.scope === 'global' ? null : mc.projectId();
+      if (projectId === null && input.scope !== 'global') throw new ToolError('No project is attached. Choose global scope explicitly to save a global memory.');
       const memory = mc.store.memories.add({ projectId, content, source: 'agent', sessionId: mc.sessionId() });
       return { output: `Saved memory ${memoryLabel(memory)}.`, meta: { memoryId: memory.id } };
     },

@@ -19,14 +19,20 @@ export function colorDiff(diff: string, maxLines = MAX_DIFF_LINES): string {
   return shown.map((l) => `    ${l}`).join('\n');
 }
 
-const TODO_MARK: Record<Todo['status'], string> = { pending: '☐', in_progress: '◐', completed: '☑' };
+const TODO_MARK: Record<Todo['status'], string> = { pending: '☐', in_progress: '◐', completed: '☑', blocked: '☒' };
 
 export function formatTodos(todos: Todo[]): string {
   if (todos.length === 0) return c.dim('  (no todos)');
   return todos
     .map((t) => {
       const line = `  ${TODO_MARK[t.status]} ${t.content}`;
-      return t.status === 'completed' ? c.dim(line) : t.status === 'in_progress' ? c.bold(line) : line;
+      return t.status === 'completed'
+        ? c.dim(line)
+        : t.status === 'blocked'
+          ? c.yellow(line)
+          : t.status === 'in_progress'
+            ? c.bold(line)
+            : line;
     })
     .join('\n');
 }

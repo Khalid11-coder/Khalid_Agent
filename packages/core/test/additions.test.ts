@@ -219,7 +219,7 @@ describe('attachments', () => {
       expect(flat.content).toBe('only a file\n\n<file name="a.ts">\nlet a = 1;\n</file>');
 
       const stored = convo.history().find((m) => m.message.role === 'user')!;
-      expect(stored.meta).toEqual({ attachments: [{ name: 'b.png', kind: 'image', size: 70 }, { name: 'a.ts', kind: 'text', size: 10 }] });
+      expect(stored.meta).toMatchObject({ attachments: [{ name: 'b.png', kind: 'image', size: 70 }, { name: 'a.ts', kind: 'text', size: 10 }], taskId: expect.any(String) });
       expect(convo.turns().map((t) => t.prompt)).toEqual(['with image', 'only a file']);
     });
 

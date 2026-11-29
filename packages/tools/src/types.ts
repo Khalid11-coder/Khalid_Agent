@@ -1,4 +1,5 @@
 import type { JsonSchema, Todo } from '@khalid-agent/shared';
+import type { ProcessManager } from './processes.js';
 
 /** read: no side effects · write: changes files · execute: runs programs. Drives the permission prompts. */
 export type ToolRisk = 'read' | 'write' | 'execute';
@@ -8,6 +9,7 @@ export interface ToolState {
   /** Files the agent has read (absolute path → mtimeMs at read time). Changing an existing file requires a fresh read. */
   readFiles: Map<string, number>;
   todos: Todo[];
+  processes?: ProcessManager;
 }
 
 export interface ToolContext {
@@ -19,6 +21,8 @@ export interface ToolContext {
   state: ToolState;
   /** Called with the absolute path before a tool changes or creates a file (used for checkpoints). */
   beforeWrite?: (absPath: string) => void | Promise<void>;
+  /** Checks each discovered path before listing or reading it. Restricted entries are skipped. */
+  canReadPath?: (absPath: string, kind: 'file' | 'directory') => Promise<boolean>;
   /** Id of the tool call being run (lets tools such as sub-agents report progress for it). */
   callId?: string;
 }

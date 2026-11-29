@@ -113,10 +113,12 @@ export class ProviderService {
       }
     }
     return new OpenAICompatibleClient({
+      providerId: provider.id,
       baseUrl: provider.baseUrl,
       apiKey,
       headers: provider.headers,
       timeoutMs: provider.options.timeoutMs,
+      idleTimeoutMs: provider.options.idleTimeoutMs,
       maxRetries: provider.options.maxRetries,
       streamUsage: provider.options.streamUsage,
       fetch: this.fetchImpl,

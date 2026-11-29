@@ -96,11 +96,14 @@ export function splitCommand(command: string): { segments: string[]; opaque: boo
   segments.push(current);
   return {
     segments: segments.map((s) => s.trim().replace(/\s+/g, ' ')).filter(Boolean),
-    opaque: /\$\(|`|<\(|>\(/.test(command),
+    // A prefix rule cannot authorize redirection, expansion, script blocks or nested evaluation.
+    // This is deliberately conservative across PowerShell, cmd and POSIX shells, not a shell sandbox.
+    opaque: /[<>()[\]{}$`%!\r]|\\["']/.test(command) || quote !== null,
   };
 }
 
 const wildcardCache = new Map<string, RegExp>();
+
 function wildcard(pattern: string): RegExp {
   let re = wildcardCache.get(pattern);
   if (!re) {
@@ -160,6 +163,10 @@ export class PermissionPolicy {
 
   evaluate(tool: Tool, input: unknown): Evaluation {
     const subject = tool.subject?.(input) ?? null;
+    return this.evaluateSubject(tool, subject);
+  }
+
+  evaluateSubject(tool: Tool, subject: PermissionSubject | null): Evaluation {
     const relevant = (action: RuleAction) => this.parsed.filter((p) => p.action === action && targets(p.rule, tool));
 
     for (const action of ['deny', 'ask'] as const) {
@@ -214,6 +221,7 @@ export function suggestRules(tool: Tool, input: unknown, root: string, cwd: stri
   }
   const { segments, opaque } = splitCommand(subject.command);
   if (opaque) return [];
+  if (segments.some((s) => /^(?:\S*[\\/])?(?:node|python[\d.]*|pwsh|powershell|cmd|bash|sh|zsh|ruby|perl)(?:\.exe)?(?:\s|$)/i.test(s))) return [];
   const rules = segments.map((segment) => {
     const [first = '', second] = segment.split(' ');
     const prefix = second && !second.startsWith('-') && !second.includes('/') && !second.includes('\\') ? `${first} ${second}` : first;

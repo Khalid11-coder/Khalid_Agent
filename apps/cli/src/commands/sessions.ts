@@ -115,6 +115,7 @@ export function registerSessionCommands(program: Command): void {
       const agent = getAgent();
       const session = agent.store.sessions.resolve(id);
       if (!flags.yes && !(await confirm(`Delete "${session.title ?? shortId(session.id)}"?`))) return;
+      agent.tasks.recoverInterrupted();
       agent.store.sessions.delete(session.id);
       success('Deleted');
     });

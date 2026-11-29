@@ -1,5 +1,6 @@
 import { defineTool, type Tool } from '@khalid-agent/tools';
 import type { AgentEvent, ApprovalDecision, ApprovalRequest, Conversation, PermissionMode } from './conversation.js';
+import type { TaskExecution } from './tasks.js';
 
 /**
  * Sub-agents: the `agent` tool hands a self-contained task to a fresh conversation (its own context window)
@@ -29,6 +30,7 @@ export interface AgentToolDeps {
   mode: PermissionMode;
   approve?: (request: ApprovalRequest) => Promise<ApprovalDecision>;
   emit: (event: AgentEvent) => void;
+  execution?: TaskExecution;
 }
 
 export function createAgentTool(deps: AgentToolDeps): Tool<{ task: string; description?: string; mode?: 'research' | 'general' }> {
@@ -56,6 +58,7 @@ export function createAgentTool(deps: AgentToolDeps): Tool<{ task: string; descr
       const callId = ctx.callId ?? '';
       const forwarded = new Set<AgentEvent['type']>(['step_start', 'tool_start', 'tool_end', 'compaction_start', 'compaction_end']);
       const result = await sub.send(input.task, {
+        execution: deps.execution,
         signal: ctx.signal,
         tools: general ? deps.tools : deps.tools.filter((t) => t.risk === 'read'),
         mode: general ? deps.mode : 'plan',
@@ -68,10 +71,15 @@ export function createAgentTool(deps: AgentToolDeps): Tool<{ task: string; descr
       });
       deps.parent.addUsageFrom(result.usage, result.cost);
       const report = typeof result.message.content === 'string' && result.message.content.trim() ? result.message.content.trim() : '(The sub-agent returned no report.)';
-      const note = result.finishReason === 'max_steps' ? '\n\n(The sub-agent stopped at its step limit; the report may be incomplete.)' : '';
+      const note =
+        result.finishReason === 'max_steps'
+          ? '\n\n(The sub-agent stopped at its step limit; the report may be incomplete.)'
+          : result.finishReason === 'loop_detected'
+            ? '\n\n(The sub-agent was stopped by LoopGuard after repeating failing or redundant actions.)'
+            : '';
       return {
         output: report + note,
-        isError: result.finishReason === 'aborted',
+        isError: result.finishReason === 'aborted' || result.finishReason === 'loop_detected',
         meta: { subagentSessionId: sub.id, steps: result.steps, toolCalls: result.toolCalls, cost: result.cost },
       };
     },

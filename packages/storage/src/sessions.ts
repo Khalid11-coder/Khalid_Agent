@@ -180,24 +180,26 @@ export class SessionsRepo {
           : "WHERE s.kind = 'chat' AND s.project_id = @projectId";
     const rows = this.db
       .prepare(
-        `SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
+        `SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count,
+                    (SELECT COUNT(*) FROM tasks t WHERE t.session_id = s.id) AS task_count
          FROM sessions s ${where}
          ORDER BY s.updated_at DESC
          LIMIT @limit`,
       )
-      .all({ projectId: options.projectId ?? null, limit: options.limit ?? 50 }) as (SessionRow & { message_count: number })[];
-    return rows.map((r) => ({ ...toSession(r), messageCount: r.message_count }));
+      .all({ projectId: options.projectId ?? null, limit: options.limit ?? 50 }) as (SessionRow & { message_count: number; task_count: number })[];
+    return rows.map((r) => ({ ...toSession(r), messageCount: r.message_count, taskCount: r.task_count }));
   }
 
   /** Sessions forked from `parentId`, oldest first. */
   children(parentId: string): SessionSummary[] {
     const rows = this.db
       .prepare(
-        `SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
+        `SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count,
+                    (SELECT COUNT(*) FROM tasks t WHERE t.session_id = s.id) AS task_count
          FROM sessions s WHERE s.parent_session_id = ? AND s.kind = 'chat' ORDER BY s.created_at`,
       )
-      .all(parentId) as (SessionRow & { message_count: number })[];
-    return rows.map((r) => ({ ...toSession(r), messageCount: r.message_count }));
+      .all(parentId) as (SessionRow & { message_count: number; task_count: number })[];
+    return rows.map((r) => ({ ...toSession(r), messageCount: r.message_count, taskCount: r.task_count }));
   }
 
   latest(projectId: string | null): Session | null {
@@ -274,12 +276,14 @@ export class SessionsRepo {
   }
 
   delete(id: string): void {
+    const pending = this.db.prepare("SELECT 1 FROM tasks WHERE session_id=? AND (owner IS NOT NULL OR status='needs_review') LIMIT 1").get(id);
+    if (pending) throw new Error('Pause the task and review uncertain actions before deleting this chat');
     this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
   }
 
   /** Removes the session if nothing was ever said in it. Returns true when deleted. */
   deleteIfEmpty(id: string): boolean {
-    const res = this.db.prepare('DELETE FROM sessions WHERE id = ? AND NOT EXISTS (SELECT 1 FROM messages WHERE session_id = ?)').run(id, id);
+    const res = this.db.prepare('DELETE FROM sessions WHERE id = ? AND NOT EXISTS (SELECT 1 FROM messages WHERE session_id = ?) AND NOT EXISTS (SELECT 1 FROM tasks WHERE session_id = ?)').run(id, id, id);
     return res.changes > 0;
   }
 }

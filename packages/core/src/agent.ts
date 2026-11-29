@@ -1,4 +1,5 @@
 import { basename, join, resolve } from 'node:path';
+import { mkdirSync } from 'node:fs';
 import type { Project } from '@khalid-agent/shared';
 import { LocalSecretCodec, defaultDataDir, openStore, type SecretCodec, type Store } from '@khalid-agent/storage';
 import { Conversation, type StartOptions } from './conversation.js';
@@ -7,6 +8,8 @@ import { McpManager } from './mcp.js';
 import { PermissionService } from './permission-service.js';
 import { ProviderService } from './provider-service.js';
 import { WebService } from './web.js';
+import { TaskService } from './tasks.js';
+import { ProcessManager } from '@khalid-agent/tools';
 
 export interface KhalidAgentOptions {
   /** Defaults to `KHALID_AGENT_HOME` or `~/.khalid_agent`. */
@@ -29,6 +32,8 @@ export class KhalidAgent {
   readonly permissions: PermissionService;
   readonly extensions: ExtensionsService;
   readonly web: WebService;
+  readonly tasks: TaskService;
+  private readonly processManagers = new Map<string, ProcessManager>();
   /** MCP connections, shared by every conversation in this process. */
   readonly mcp = new McpManager();
 
@@ -41,6 +46,7 @@ export class KhalidAgent {
     this.permissions = new PermissionService(this.store);
     this.extensions = new ExtensionsService(this.store);
     this.web = new WebService(this.store, this.secrets, options.fetch);
+    this.tasks = new TaskService(this);
   }
 
   static open(options: KhalidAgentOptions = {}): KhalidAgent {
@@ -53,6 +59,13 @@ export class KhalidAgent {
     return this.store.projects.ensure(normalized, basename(normalized) || normalized);
   }
 
+  /** Shared working folder for chats that are not attached to a project. */
+  generalWorkspace(): string {
+    const path = resolve(this.dataDir, 'general-workspace');
+    mkdirSync(path, { recursive: true });
+    return path;
+  }
+
   startConversation(options: StartOptions): Conversation {
     return Conversation.start(this, options);
   }
@@ -61,13 +74,23 @@ export class KhalidAgent {
     return Conversation.resume(this, idOrPrefix);
   }
 
+  processes(sessionId: string): ProcessManager {
+    let manager = this.processManagers.get(sessionId);
+    if (!manager) { manager = new ProcessManager(); this.processManagers.set(sessionId, manager); }
+    return manager;
+  }
+
   close(): void {
+    this.tasks.shutdown();
+    for (const manager of this.processManagers.values()) manager.shutdown();
     void this.mcp.closeAll(); // stops stdio MCP server processes
     this.store.close();
   }
 
   /** Like close(), but waits for MCP servers to shut down. */
   async dispose(): Promise<void> {
+    await this.tasks.dispose();
+    await Promise.all([...this.processManagers.values()].map((manager) => manager.dispose()));
     await this.mcp.closeAll();
     this.store.close();
   }

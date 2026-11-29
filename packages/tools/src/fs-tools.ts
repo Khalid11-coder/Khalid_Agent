@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { unifiedDiff } from './diff.js';
-import { assertWritable, displayPath, resolvePath } from './paths.js';
+import { assertReadable, assertWritable, displayPath, resolvePath } from './paths.js';
 import { ToolError, defineTool, type ToolContext } from './types.js';
 import { looksBinary } from './walk.js';
 
@@ -20,6 +20,7 @@ async function statOrNull(abs: string) {
 
 /** Existing files must have been read (and not changed since) before the agent may modify them. */
 async function assertFreshRead(ctx: ToolContext, abs: string): Promise<void> {
+  await assertReadable(ctx, abs);
   const st = await statOrNull(abs);
   if (!st) return;
   const readAt = ctx.state.readFiles.get(abs);
@@ -59,6 +60,7 @@ export const readFileTool = defineTool<{ path: string; offset?: number; limit?: 
   subject: (i) => ({ kind: 'path', path: i.path }),
   async run(input, ctx) {
     const abs = resolvePath(ctx, input.path);
+    await assertReadable(ctx, abs);
     const st = await statOrNull(abs);
     if (!st) throw new ToolError(`File not found: ${input.path}`);
     if (st.isDirectory()) throw new ToolError(`${input.path} is a directory. Use list_dir or glob.`);
@@ -108,19 +110,19 @@ export const writeFileTool = defineTool<{ path: string; content: string }>({
   subject: (i) => ({ kind: 'path', path: i.path }),
   async preview(input, ctx) {
     const abs = resolvePath(ctx, input.path);
-    assertWritable(ctx, abs);
+    await assertWritable(ctx, abs);
     await assertFreshRead(ctx, abs);
     const before = (await statOrNull(abs)) ? await readText(abs) : '';
     return { diff: unifiedDiff(displayPath(ctx, abs), before, input.content).diff };
   },
   async run(input, ctx) {
     const abs = resolvePath(ctx, input.path);
-    assertWritable(ctx, abs);
+    await assertWritable(ctx, abs);
     await assertFreshRead(ctx, abs);
     const existed = (await statOrNull(abs)) !== null;
     const before = existed ? await readText(abs) : '';
     const { diff, added, removed } = unifiedDiff(displayPath(ctx, abs), before, input.content);
-    await writeAndTrack(ctx, abs, input.content);
+    if (!existed || before !== input.content) await writeAndTrack(ctx, abs, input.content);
     const lines = input.content.split('\n').length;
     return {
       output: existed ? `Updated ${displayPath(ctx, abs)} (+${added} −${removed} lines)` : `Created ${displayPath(ctx, abs)} (${lines} line${lines === 1 ? '' : 's'})`,
@@ -136,17 +138,45 @@ interface EditInput {
   replace_all?: boolean;
 }
 
+function formatEditSnippet(content: string, newString: string, contextLines = 4, maxSnippetLines = 25): string {
+  if (!content) return '';
+  let normalizedNew = newString;
+  if (normalizedNew && !content.includes(normalizedNew) && content.includes('\r\n') && !newString.includes('\r\n')) {
+    normalizedNew = newString.replace(/\r?\n/g, '\r\n');
+  }
+  const idx = normalizedNew ? content.indexOf(normalizedNew) : 0;
+  if (idx < 0) return '';
+  const startLine = content.slice(0, idx).split(/\r?\n/).length;
+  const newLinesCount = Math.max(1, normalizedNew.split(/\r?\n/).length);
+  const lines = content.split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
+  const from = Math.max(1, startLine - contextLines);
+  const to = Math.min(lines.length, startLine + newLinesCount - 1 + contextLines, from + maxSnippetLines - 1);
+  const rows: string[] = [];
+  for (let n = from; n <= to; n++) {
+    let line = lines[n - 1] ?? '';
+    if (line.length > 300) line = `${line.slice(0, 300)}…`;
+    rows.push(`${String(n).padStart(6)}\t${line}`);
+  }
+  return rows.length ? `\n\nUpdated lines (${from}-${to}):\n${rows.join('\n')}` : '';
+}
+
 /** Applies an exact-match replacement, adapting to the file's line endings. */
 function applyEdit(content: string, input: EditInput, path: string): { next: string; count: number } {
   if (input.old_string === input.new_string) throw new ToolError('old_string and new_string are identical — nothing to change.');
   if (input.old_string === '') throw new ToolError('old_string is empty. To create a file use write_file.');
   let oldStr = input.old_string;
   let newStr = input.new_string;
-  if (content.includes('\r\n') && !oldStr.includes('\r\n')) {
-    oldStr = oldStr.replace(/\n/g, '\r\n');
-    newStr = newStr.replace(/\r?\n/g, '\r\n');
+  let count = content.split(oldStr).length - 1;
+  if (count === 0 && content.includes('\r\n') && !oldStr.includes('\r\n')) {
+    const crlfOld = oldStr.replace(/\n/g, '\r\n');
+    const crlfCount = content.split(crlfOld).length - 1;
+    if (crlfCount > 0) {
+      oldStr = crlfOld;
+      newStr = newStr.replace(/\r?\n/g, '\r\n');
+      count = crlfCount;
+    }
   }
-  const count = content.split(oldStr).length - 1;
   if (count === 0) {
     throw new ToolError(`old_string was not found in ${path}. It must match exactly, including whitespace and indentation. Read the file again if unsure.`);
   }
@@ -176,7 +206,7 @@ export const editFileTool = defineTool<EditInput>({
   subject: (i) => ({ kind: 'path', path: i.path }),
   async preview(input, ctx) {
     const abs = resolvePath(ctx, input.path);
-    assertWritable(ctx, abs);
+    await assertWritable(ctx, abs);
     if (!(await statOrNull(abs))) throw new ToolError(`File not found: ${input.path}`);
     await assertFreshRead(ctx, abs);
     const before = await readText(abs);
@@ -184,15 +214,16 @@ export const editFileTool = defineTool<EditInput>({
   },
   async run(input, ctx) {
     const abs = resolvePath(ctx, input.path);
-    assertWritable(ctx, abs);
+    await assertWritable(ctx, abs);
     if (!(await statOrNull(abs))) throw new ToolError(`File not found: ${input.path}`);
     await assertFreshRead(ctx, abs);
     const before = await readText(abs);
     const { next, count } = applyEdit(before, input, input.path);
     const { diff, added, removed } = unifiedDiff(displayPath(ctx, abs), before, next);
     await writeAndTrack(ctx, abs, next);
+    const snippet = formatEditSnippet(next, input.new_string);
     return {
-      output: `Edited ${displayPath(ctx, abs)}: ${count} replacement${count === 1 ? '' : 's'} (+${added} −${removed} lines)`,
+      output: `Edited ${displayPath(ctx, abs)}: ${count} replacement${count === 1 ? '' : 's'} (+${added} −${removed} lines)${snippet}`,
       meta: { diff, added, removed },
     };
   },
@@ -212,11 +243,16 @@ export const listDirTool = defineTool<{ path?: string }>({
   subject: (i) => ({ kind: 'path', path: i.path ?? '.' }),
   async run(input, ctx) {
     const abs = resolvePath(ctx, input.path ?? '.');
+    await assertReadable(ctx, abs, 'directory');
     let entries;
     try {
       entries = await readdir(abs, { withFileTypes: true });
     } catch {
       throw new ToolError(`Not a readable directory: ${input.path ?? '.'}`);
+    }
+    if (ctx.canReadPath) {
+      const visible = await Promise.all(entries.map((e) => ctx.canReadPath!(join(abs, e.name), e.isDirectory() ? 'directory' : 'file')));
+      entries = entries.filter((_, i) => visible[i]);
     }
     const names = entries
       .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))

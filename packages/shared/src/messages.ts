@@ -4,10 +4,17 @@
 
 export type JsonSchema = Record<string, unknown>;
 
+/** Opaque continuation fields, replayed only to the same provider endpoint and model. */
+export interface ProviderState {
+  scope: string;
+  fields: Record<string, unknown>;
+}
+
 export interface ToolCall {
   id: string;
   type: 'function';
   function: { name: string; arguments: string };
+  providerState?: ProviderState;
 }
 
 export interface ToolDefinition {
@@ -45,6 +52,7 @@ export interface AssistantMessage {
   tool_calls?: ToolCall[];
   /** Model "thinking" text. Stored locally, never sent back to the provider. */
   reasoning?: string;
+  providerState?: ProviderState;
 }
 
 export interface ToolMessage {
@@ -71,6 +79,7 @@ export type StreamEvent =
   | { type: 'text'; delta: string }
   | { type: 'reasoning'; delta: string }
   | { type: 'tool_call_delta'; index: number; id?: string; name?: string; argumentsDelta?: string }
+  | { type: 'provider_state'; scope?: string; message?: Record<string, unknown>; toolCalls?: { index: number; fields: Record<string, unknown> }[] }
   | { type: 'usage'; usage: Usage }
   | { type: 'finish'; reason: FinishReason };
 

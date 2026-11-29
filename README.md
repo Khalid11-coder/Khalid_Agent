@@ -108,6 +108,14 @@ The app checks a few seconds after it starts and then every 6 hours. Updates dow
 
 Inside the chat: `/compact`, `/skills`, `/mcp`, `/hooks`, `/<skill>`, `/mode`, `/undo`, `/rewind`, `/permissions`, `/memory`, `/remember`, `/forget`, `/branch`, `/tree`, `/title`, `/model`, `/models`, `/tools`, `/todos`, `/new`, `/sessions`, `/resume`, `/fork`, `/system`, `/cost`, `/history`, `/help`.
 
+## المهام القابلة للاستعادة · Durable tasks
+
+Each root chat request creates a task in SQLite with its goal, optional acceptance criteria, steps, limits, model calls, status, and an action journal. The desktop **Task journal** lets you inspect tasks in the current chat, pause or resume them, review uncertain actions, and set limits or criteria. In the CLI, use `ka tasks list`, `ka tasks show <id>`, `ka tasks resume <id>`, `ka tasks pause <id>`, `ka tasks limits <id> --steps 100 --minutes 60 --cost 1`, and `ka tasks resolve <id> <action-id> applied|not_applied --note "what was checked"`.
+
+Running work is owned by one process at a time across desktop and CLI. Closing the app stops work; on reopening, an interrupted task is available for explicit resumption. Completed action results are restored from the journal if the app stopped before recording them in the chat. A potentially side-effecting action without a confirmed result requires your review before the task can resume. If the model requests the exact same previously completed side effect after resumption, it requires a new approval even in auto mode; the same applies to identical event hooks. Different commands can have equivalent effects, so inspect the journal and project state when reviewing a task; this is not an exactly-once guarantee for arbitrary external systems.
+
+Limits apply across the main agent and its delegated agents: model requests and active elapsed time are counted, including compaction and, when enabled, title generation. The optional cost threshold uses configured prices and reported usage, checked between calls; unknown prices/usage stop cost-limited work. Input-token estimates, in-flight requests, provider billing and external tools mean it is not a guaranteed billing cap. Automatic title generation is skipped for cost-limited tasks. The saved criteria guide the agent; **execution finished** does not certify that they were verified. Task history follows its chat and is deleted with it; a running task or one with an uncertain action must first be stopped and reviewed. Rewind cannot remove an unfinished task's history until the task is finished or cancelled, and invalidates affected completed tasks.
+
 ## الوكيل والأدوات · Agent & tools
 
 The agent works in the current folder (the project) with these tools:
@@ -147,6 +155,12 @@ ka permissions                                         # list everything in forc
 | `*` | every tool |
 
 A command chain such as `npm test && rm -rf x` is allowed only if **every** part matches an allow rule, and `$(…)` and backticks are never auto-allowed. In an approval prompt, **a** allows similar calls for the session and **p** allows them in this project; the prompt shows the exact rule it will add. Teams can commit shared rules in `.khalid/settings.json`: `{ "permissions": { "allow": [], "ask": [], "deny": [] } }`.
+
+Searches and directory listings check discovered paths before reading or showing them, including restrictions on `read_file`. Entries covered by `deny` or `ask` rules are skipped; an `ask`-protected file can be read directly after approval. Permissions also check resolved link/junction targets, and built-in file edits refuse targets outside the project.
+
+Command patterns do not grant permission to shell redirection, variable expansion, nested evaluation, or script blocks. Broad reusable rules are not suggested for interpreters such as Python, Node, or PowerShell. These rules are application-level checks: `auto` mode and explicit unrestricted grants still authorize commands, and commands run with the application's OS privileges.
+
+Provider responses must have an explicit completion marker. Truncated/malformed responses fail without executing partial tool calls or silently retrying a partially received response. Response-body reads have an inactivity timeout (`idleTimeoutMs`, defaulting to `timeoutMs`) and honor cancellation. Native continuation fields (`reasoning_details`, `reasoning_content`, and `extra_content`, including tool-call signatures) survive stored conversations and are replayed only to their originating configured provider, endpoint, and model.
 
 ## التراجع · Checkpoints & undo
 
@@ -262,7 +276,19 @@ scripts/
 
 The core never depends on a UI: the CLI and the desktop app share the same engine.
 
+The desktop sidebar also offers **No project** chats. They are stored separately from projects and share a persistent `general-workspace` folder under the application data directory for file operations. This folder is not a security sandbox; shell commands still run with the application's privileges. Global settings apply, and project-scoped memory is unavailable until a project is opened.
+
 ## التطوير · Development
+
+### Managed processes and verification
+
+`start_process`, `inspect_process` and `stop_process` let the agent run and inspect a long-lived non-interactive command in a chat. Output is bounded and retained in memory for that application instance; processes are stopped on normal shutdown. An abrupt crash can leave a child running and the old handle cannot be recovered. Review the recorded command and PID before manually inspecting or stopping anything; a PID can be reused. These commands run with the application's normal user privileges and inherit its environment. Neither the project directory nor a Git worktree restricts filesystem or network access. Command effects are not covered by file checkpoints.
+
+`verify_command` records the selected criterion, command, exit status and output in the task action journal. An exit code of zero means the command succeeded; it does not by itself establish that a natural-language criterion is satisfied. Unrun, interrupted or unsuitable checks must be reported separately.
+
+The journal summarizes the latest recorded check for each exact criterion and marks it stale if a potentially mutating action overlaps or follows it. This is conservative, and it cannot observe external edits or prove that a command actually tests the criterion.
+
+The project sidebar can create a separate Git worktree at a user-selected location, based on the reviewed committed HEAD. Uncommitted and untracked files are not copied, and the application does not merge, delete, or apply the worktree automatically. Worktrees share repository metadata and do not sandbox commands; checkout can invoke configured Git filters. If creation is interrupted, inspect the reported path and Git worktree list before retrying.
 
 ```bash
 pnpm build        # tsc -b (project references)
