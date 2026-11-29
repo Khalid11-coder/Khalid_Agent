@@ -305,6 +305,7 @@ pnpm test         # vitest (uses the mock server; no network needed)
 - [x] **Phase 4** — project & global memory (agent tools + `ka memory`), `/branch` and `/tree`, LLM-generated titles
 - [x] **Phase 5** — desktop app (Electron + React, Arabic RTL, inline approvals, diffs, undo/branch, settings)
 - [x] **Additions** — attachments (images + files), web search/fetch, new project, chat management, right-click menu
-- [ ] **Next** — embedded terminal panel, file tree, macOS/Linux builds
 - [x] **Phase 6** — context compaction, MCP client (stdio + HTTP), sub-agents, skills, hooks, trust for shared project settings
 - [x] **Phase 7** — Windows installer (bundled, per-user NSIS, AR/EN), auto-update channel, `ka` command from the app, docs
+- [x] **v0.2.5** — durable recoverable tasks & Task journal (desktop + `ka tasks`), loop guard & context/provider hardening, managed processes (`start_process`/`inspect_process`/`stop_process`), `verify_command`, Git worktrees, and desktop UI/UX fixes (mixed BiDi RTL/LTR Markdown, auto-collapsing `todo_write` & docked tasks bar, working directory indicator with copy & open-in-explorer)
+- [ ] **Next** — embedded terminal panel, file tree, macOS/Linux builds
